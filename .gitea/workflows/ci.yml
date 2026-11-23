@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -80,36 +80,74 @@ jobs:
           echo "OK: no container engine socket in the job"
 
   # Manual only (Actions -> ke-net-screen-ci -> Run workflow, tick "Run full image build").
-  # It needs a runner with the ubuntu-24.04-arm label; until one exists a triggered run
-  # waits in the queue. Pushes and pull requests skip this job.
+  # Pushes and pull requests skip this job. Public configuration (no private overlay),
+  # package-managed Unbound, dummy password and a throwaway SSH key: it proves the public
+  # tree builds, it is not a deployable image.
+  # Needs a PRIVILEGED (rootless) container. As root, rpi-image-gen skips `podman unshare` and
+  # mmdebstrap's mode auto selects root mode, which mounts /proc, /sys and /boot/firmware into
+  # the rootfs. Unprivileged, the mounts are skipped and raspi-firmware's postinst fails
+  # ("missing /boot/firmware"); rootless --privileged builds cleanly (~5 min, 2026-11-23).
   integration-build:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.run_integration_build == true || inputs.run_integration_build == 'true') }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
-    env:
-      PIHOLE_PASSWORD: ci-password-change-me
+    # Same slim image, offered only by the privileged build runner.
+    runs-on: ubuntu-26.04-slim-privileged
+    timeout-minutes: 90
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
+      # ke-net-screen.sh's preflight requires sudo/parted/fdisk/lsblk to exist even for
+      # --build-only (it never runs them then); the slim image has none of them.
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo ./rpi-image-gen/install_deps.sh
+          SUDO=; [ "$(id -u)" -eq 0 ] || SUDO=sudo
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            sudo parted fdisk util-linux openssh-client zstd
+          $SUDO ./rpi-image-gen/install_deps.sh
 
-      - name: Build integration image
+      # Throwaway credentials for a throwaway image. The password doubles as the image user's
+      # (IGconf_device_user1pass), whose rule in rpi-image-gen's device-user-credentials layer
+      # needs lower, upper, digit and one of @$!%*?&, length >= 8: "Ci" + 24 hex + "!9" always
+      # complies. It is masked because the build log echoes it. The wrapper bakes the build
+      # user's SSH public key into the image; SSH_PUBKEY_USER1 supplies a throwaway one.
+      - name: Throwaway credentials
         run: |
-          ./rpi-image-gen/rpi-image-gen build -S . -c ke-net-screen.yaml -B ./ke-net-screen-build-ci
+          pw="Ci$(openssl rand -hex 12)!9"
+          echo "::add-mask::$pw"
+          echo "PIHOLE_PASSWORD=$pw" >> "$GITHUB_ENV"
+          ssh-keygen -q -t ed25519 -N '' -C ci-throwaway -f "$RUNNER_TEMP/ci_ed25519"
+          echo "SSH_PUBKEY_USER1=$(cat "$RUNNER_TEMP/ci_ed25519.pub")" >> "$GITHUB_ENV"
+
+      # A clean checkout has no .env (gitignored), and the config's $PLACEHOLDERS (partition
+      # sizes, network, toggles) then fail rpi-image-gen's parameter validation. Use the public
+      # template. Sourcing it would override PIHOLE_PASSWORD and blank SSH_PUBKEY_USER1 (an
+      # empty key in the template), so pin both lines to the CI values.
+      - name: Configuration from the public template
+        run: |
+          cp .env.example .env
+          sed -i -e "s/^PIHOLE_PASSWORD=.*/PIHOLE_PASSWORD=${PIHOLE_PASSWORD}/" \
+                 -e '/^SSH_PUBKEY_USER1=/d' .env
+          printf 'SSH_PUBKEY_USER1="%s"\n' "$SSH_PUBKEY_USER1" >> .env
+
+      - name: Build integration image (build-only)
+        shell: bash
+        run: ./ke-net-screen.sh --build-only 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Validate deploy artifacts
+        run: scripts/validate-deploy-artifacts.sh --artifacts-only --build-log "$RUNNER_TEMP/build.log"
 
       - name: Upload build metadata
-        uses: actions/upload-artifact@v4
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: ke-net-screen-build-metadata-${{ github.sha }}
           path: |
-            ke-net-screen-build-ci/bootstrap/**
-            ke-net-screen-build-ci/deploy-*/deployed.json
-            ke-net-screen-build-ci/deploy-*/config.yaml.zst
+            ke-net-screen-build/bootstrap/**
+            ke-net-screen-build/deploy-*/deployed.json
+            ke-net-screen-build/deploy-*/config.yaml.zst
           if-no-files-found: warn
           retention-days: 14
