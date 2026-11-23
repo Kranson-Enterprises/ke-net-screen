@@ -1,0 +1,115 @@
+# Gitea Actions CI (self-hosted Gitea + runner). When .gitea/workflows/ exists, Gitea reads only
+# this directory and ignores .github/workflows/; GitHub never reads .gitea/. GitHub's
+# .github/workflows/ci.yml therefore stays as it is, and this file can diverge for the
+# self-hosted runner: container jobs on native arm64, no privileged mode, no host mounts.
+name: ke-net-screen-ci
+
+on:
+  push:
+    branches: ["main", "master", "feature/**"]
+    paths:
+      - "ke-net-screen.sh"
+      - "layer/**"
+      - "config/**"
+      - "etc/**"
+      - ".env.example"
+      - "rpi-image-gen"
+      - ".gitea/workflows/ci.yml"
+  pull_request:
+    branches: ["main", "master"]
+    paths:
+      - "ke-net-screen.sh"
+      - "layer/**"
+      - "config/**"
+      - "etc/**"
+      - ".env.example"
+      - "rpi-image-gen"
+      - ".gitea/workflows/ci.yml"
+  workflow_dispatch:
+    inputs:
+      run_integration_build:
+        description: "Run full image build"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  validate:
+    # Gitea's runner-images "ubuntu-26.04-slim" is Debian 13 (trixie) despite the name: root,
+    # Node 24, git and apt, but no python3 and no sudo (the deps step below handles both).
+    runs-on: ubuntu-26.04-slim
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # rpi-image-gen's "bootstrap" dependency check (rpi-image-gen/depends) runs before any
+      # subcommand, including metadata --lint. The runner image lacks some of these packages.
+      - name: Install lint dependencies
+        run: |
+          SUDO=; [ "$(id -u)" -eq 0 ] || SUDO=sudo
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            python3 python3-yaml python3-debian dpkg-dev dbus-user-session
+
+      - name: Validate shell scripts
+        run: bash -n ke-net-screen.sh
+
+      - name: Validate layer metadata
+        run: ./rpi-image-gen/rpi-image-gen metadata --lint ./layer/ke-00-layer.yaml
+
+      - name: Validate env template contract
+        run: grep -q '^PIHOLE_PASSWORD=' .env.example
+
+      - name: Guard against hardcoded Pi-hole password
+        run: |
+          if grep -R --line-number "pihole setpassword Ch@ngeM3" layer; then
+            echo "Hardcoded Pi-hole password found"
+            exit 1
+          fi
+
+      # The runner is configured never to hand jobs its container engine socket.
+      - name: Runner isolation check
+        run: |
+          if ls -l /var/run/docker.sock /run/docker.sock /run/podman/podman.sock 2>/dev/null; then
+            echo "A container engine socket is mounted into the job"
+            exit 1
+          fi
+          echo "OK: no container engine socket in the job"
+
+  # Manual only (Actions -> ke-net-screen-ci -> Run workflow, tick "Run full image build").
+  # It needs a runner with the ubuntu-24.04-arm label; until one exists a triggered run
+  # waits in the queue. Pushes and pull requests skip this job.
+  integration-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.run_integration_build == true || inputs.run_integration_build == 'true') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      PIHOLE_PASSWORD: ci-password-change-me
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo ./rpi-image-gen/install_deps.sh
+
+      - name: Build integration image
+        run: |
+          ./rpi-image-gen/rpi-image-gen build -S . -c ke-net-screen.yaml -B ./ke-net-screen-build-ci
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: ke-net-screen-build-metadata-${{ github.sha }}
+          path: |
+            ke-net-screen-build-ci/bootstrap/**
+            ke-net-screen-build-ci/deploy-*/deployed.json
+            ke-net-screen-build-ci/deploy-*/config.yaml.zst
+          if-no-files-found: warn
+          retention-days: 14
