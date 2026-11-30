@@ -43,8 +43,15 @@ ke:
   dot_terminator: $DOT_TERMINATOR
   # y: ML-KEM-first key exchange and AEAD-only TLS 1.2 on the DoT terminator.
   dot_tls_hardening: $DOT_TLS_HARDENING
-  # Unbound incoming-num-tcp, 1-40; 10 = Unbound's default (nothing written).
+  # Unbound incoming-num-tcp and outgoing-range: incoming + outgoing + 24 <= 1,024,
+  # outgoing >= 600; 10 and 960 = Unbound's defaults (nothing written).
   unbound_incoming_num_tcp: $UNBOUND_INCOMING_NUM_TCP
+  unbound_outgoing_range: $UNBOUND_OUTGOING_RANGE
+  # stunnel TIMEOUTidle for DoT sessions (plus TIMEOUTclose = 2); 0 = stunnel defaults.
+  dot_idle_timeout: $DOT_IDLE_TIMEOUT
+  # Pi-hole FTL max-tcp-connections; 60 = FTL's default (nothing written), else at most
+  # half of unbound_incoming_num_tcp.
+  ftl_max_tcp_connections: $FTL_MAX_TCP_CONNECTIONS
   # y installs the optional anti-spoof and kernel-exposure sysctl files; n = neither.
   sysctl_hardening: $SYSCTL_HARDENING
   # y installs one sysctl file each (62/63/64-ke-no-*.conf); n = not installed.

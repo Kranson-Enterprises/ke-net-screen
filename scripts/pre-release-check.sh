@@ -164,6 +164,21 @@ grep -q 'unbound_incoming_num_tcp: \$UNBOUND_INCOMING_NUM_TCP' config/ke-net-scr
 grep -q '^# X-Env-Var-unbound_incoming_num_tcp:' layer/ke-00-layer.yaml
 grep -q 'IGconf_ke_unbound_incoming_num_tcp' layer/ke-10-unbcfg.yaml
 grep -q 'export UNBOUND_INCOMING_NUM_TCP="${UNBOUND_INCOMING_NUM_TCP:-10}"' ke-net-screen.sh
+grep -q '^UNBOUND_OUTGOING_RANGE=960$' .env.example
+grep -q 'unbound_outgoing_range: \$UNBOUND_OUTGOING_RANGE' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-unbound_outgoing_range:' layer/ke-00-layer.yaml
+grep -q 'IGconf_ke_unbound_outgoing_range' layer/ke-10-unbcfg.yaml
+grep -q 'export UNBOUND_OUTGOING_RANGE="${UNBOUND_OUTGOING_RANGE:-960}"' ke-net-screen.sh
+grep -q '^DOT_IDLE_TIMEOUT=0$' .env.example
+grep -q 'dot_idle_timeout: \$DOT_IDLE_TIMEOUT' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-dot_idle_timeout:' layer/ke-00-layer.yaml
+grep -q 'IGconf_ke_dot_idle_timeout' layer/ke-15-piholecfg.yaml
+grep -q 'export DOT_IDLE_TIMEOUT="${DOT_IDLE_TIMEOUT:-0}"' ke-net-screen.sh
+grep -q '^FTL_MAX_TCP_CONNECTIONS=60$' .env.example
+grep -q 'ftl_max_tcp_connections: \$FTL_MAX_TCP_CONNECTIONS' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-ftl_max_tcp_connections:' layer/ke-00-layer.yaml
+grep -q 'IGconf_ke_ftl_max_tcp_connections' layer/ke-15-piholecfg.yaml
+grep -q 'export FTL_MAX_TCP_CONNECTIONS="${FTL_MAX_TCP_CONNECTIONS:-60}"' ke-net-screen.sh
 grep -q '^SYSCTL_HARDENING=' .env.example
 grep -q 'sysctl_hardening: \$SYSCTL_HARDENING' config/ke-net-screen.yaml
 grep -q '^# X-Env-Var-sysctl_hardening' layer/ke-00-layer.yaml

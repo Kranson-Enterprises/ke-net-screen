@@ -190,9 +190,17 @@ if [[ -f "$ENV_FILE" ]]; then
   # Hardened DoT TLS (ML-KEM first, AEAD-only TLS 1.2): y/n toggle from .env;
   # default off = stunnel's defaults, dot.conf unchanged.
   export DOT_TLS_HARDENING="${DOT_TLS_HARDENING:-n}"
-  # Unbound incoming-num-tcp: integer 1-40 from .env; default 10 (Unbound's own)
-  # writes nothing. The ke-unbcfg hook validates the range.
+  # Unbound incoming-num-tcp and outgoing-range share one 1,024-descriptor budget
+  # (incoming + outgoing + 24 <= 1,024). Defaults 10 and 960 (Unbound's own) write
+  # nothing. The ke-unbcfg hook validates the budget too.
   export UNBOUND_INCOMING_NUM_TCP="${UNBOUND_INCOMING_NUM_TCP:-10}"
+  export UNBOUND_OUTGOING_RANGE="${UNBOUND_OUTGOING_RANGE:-960}"
+  # DoT session idle timeout in seconds (stunnel TIMEOUTidle, plus TIMEOUTclose = 2);
+  # only with DOT_TERMINATOR=y. 0 (the default) writes nothing: stunnel's defaults.
+  export DOT_IDLE_TIMEOUT="${DOT_IDLE_TIMEOUT:-0}"
+  # Pi-hole FTL TCP workers (dnsmasq max-tcp-connections): 60 (FTL's own) writes
+  # nothing; another value must be at most half of UNBOUND_INCOMING_NUM_TCP.
+  export FTL_MAX_TCP_CONNECTIONS="${FTL_MAX_TCP_CONNECTIONS:-60}"
   # Optional sysctl hardening files (60-net-observe, 61-kernel-harden): y/n toggle
   # from .env; default off = neither installed, behavior unchanged.
   export SYSCTL_HARDENING="${SYSCTL_HARDENING:-n}"
@@ -204,13 +212,41 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-# Fail fast on an unusable UNBOUND_INCOMING_NUM_TCP: the ke-unbcfg hook refuses it too,
-# but only minutes into the build. 1-40 fits this Unbound's 1,024-descriptor budget.
-case "${UNBOUND_INCOMING_NUM_TCP:-10}" in
-  ''|*[!0-9]*) echo "UNBOUND_INCOMING_NUM_TCP must be an integer 1-40 (got '${UNBOUND_INCOMING_NUM_TCP}')" >&2; exit 1 ;;
+# Fail fast on an unusable Unbound descriptor budget: the ke-unbcfg hook refuses it too,
+# but only minutes into the build. This Unbound uses its built-in select() loop, so one
+# thread on one interface needs incoming-num-tcp + outgoing-range + 24 <= 1,024
+# (daemon/unbound.c checkrlimits). outgoing-range stays at 600 or more, above the 512
+# queries per thread, so Unbound's request list (its visible overload counters) fills
+# before the outbound sockets do; a query that finds no free socket only waits.
+for v in UNBOUND_INCOMING_NUM_TCP UNBOUND_OUTGOING_RANGE; do
+  case "${!v:-0}" in   # unset or empty = the default, applied below
+    *[!0-9]*) echo "$v must be an integer (got '${!v:-}')" >&2; exit 1 ;;
+  esac
+done
+UNB_IN=$(( 10#${UNBOUND_INCOMING_NUM_TCP:-10} )); UNB_OUT=$(( 10#${UNBOUND_OUTGOING_RANGE:-960} ))
+if (( UNB_IN < 1 || UNB_OUT < 600 || UNB_IN + UNB_OUT + 24 > 1024 )); then
+  echo "UNBOUND_INCOMING_NUM_TCP=$UNB_IN / UNBOUND_OUTGOING_RANGE=$UNB_OUT: need incoming >= 1, outgoing >= 600 and incoming + outgoing + 24 <= 1,024 (Unbound descriptor budget)" >&2; exit 1
+fi
+
+# Fail fast on an unusable DOT_IDLE_TIMEOUT: 0 (stunnel's defaults) or 5-3600 seconds.
+case "${DOT_IDLE_TIMEOUT:-0}" in
+  ''|*[!0-9]*) echo "DOT_IDLE_TIMEOUT must be 0 or 5-3600 seconds (got '${DOT_IDLE_TIMEOUT}')" >&2; exit 1 ;;
 esac
-if (( 10#${UNBOUND_INCOMING_NUM_TCP:-10} < 1 || 10#${UNBOUND_INCOMING_NUM_TCP:-10} > 40 )); then
-  echo "UNBOUND_INCOMING_NUM_TCP=${UNBOUND_INCOMING_NUM_TCP} is outside 1-40 (Unbound descriptor budget)" >&2; exit 1
+if (( 10#${DOT_IDLE_TIMEOUT:-0} != 0 && ( 10#${DOT_IDLE_TIMEOUT:-0} < 5 || 10#${DOT_IDLE_TIMEOUT:-0} > 3600 ) )); then
+  echo "DOT_IDLE_TIMEOUT=${DOT_IDLE_TIMEOUT} must be 0 or 5-3600 seconds" >&2; exit 1
+fi
+
+# Fail fast on an unusable FTL_MAX_TCP_CONNECTIONS (the ke-piholecfg hook refuses it too).
+# Unbound gives every TCP connection it accepts past half its buffers a much shorter
+# timeout, which also runs while the query is being resolved, so a slow cache miss is
+# dropped and FTL answers REFUSED (EDE 23). Capping FTL at half keeps Unbound below that
+# point; extra clients then wait at FTL's front door instead.
+case "${FTL_MAX_TCP_CONNECTIONS:-60}" in
+  ''|*[!0-9]*) echo "FTL_MAX_TCP_CONNECTIONS must be an integer (got '${FTL_MAX_TCP_CONNECTIONS}')" >&2; exit 1 ;;
+esac
+FTL_TCP_RUNG=$(( 10#${UNBOUND_INCOMING_NUM_TCP:-10} / 2 ))
+if (( 10#${FTL_MAX_TCP_CONNECTIONS:-60} != 60 )) && (( 10#${FTL_MAX_TCP_CONNECTIONS:-60} < 1 || 10#${FTL_MAX_TCP_CONNECTIONS:-60} > FTL_TCP_RUNG )); then
+  echo "FTL_MAX_TCP_CONNECTIONS=${FTL_MAX_TCP_CONNECTIONS} must be 1-${FTL_TCP_RUNG} (at most half of UNBOUND_INCOMING_NUM_TCP=${UNBOUND_INCOMING_NUM_TCP:-10}), or 60 for FTL's default" >&2; exit 1
 fi
 
 require_commands() {

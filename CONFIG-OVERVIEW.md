@@ -116,16 +116,31 @@ answer path, not competing ones.
 
 TCP reuse rung: unbound holds idle client TCP connections for `120 s`
 (`tcp-idle-timeout`, raised from 30 s) so FTL's keepalive-unaware socket
-reuse rarely races an idle close. The idle timeout also shrinks under load:
-once free incoming TCP buffers fall below 50 % / 35 % / 20 % of
-`incoming-num-tcp`, unbound cuts it to 1 % / 0.2 % / 0 (200 ms floor). With
-unbound's default of 10 buffers, a burst of more than 5 FTL connections
-therefore closes connections FTL is about to reuse; FTL logs "TCP connection
-failed ... prematurely closed" (CONNECTION_ERROR) and some answers go back
-to clients as REFUSED with EDE 23 ("Network Error"). It does not always
-retry transparently. `UNBOUND_INCOMING_NUM_TCP=40` (see Other Build
-Toggles) removed both on the appliance: before, up to 78 errors and 29 such
-REFUSED answers a day; with 40, none in the days measured.
+reuse rarely races an idle close. The timeout also shrinks under load:
+unbound sets it per connection when it accepts it, and once more than
+50 % / 65 % / 80 % of `incoming-num-tcp` is in use (counting the new
+connection) it cuts it to 1 % / 0.2 % / 0 (200 ms floor). That timer keeps
+running while the connection's query is being resolved, so a cache miss
+slower than it is dropped unanswered. FTL retries once on a fresh
+connection, which gets the same short timeout; when that fails too, FTL logs
+"TCP connection failed ... prematurely closed" (CONNECTION_ERROR) and the
+client receives REFUSED with EDE 23 ("Network Error"). With unbound's
+default of 10 buffers this started at the 6th concurrent FTL connection: up
+to 78 errors and 29 such REFUSED answers a day on the appliance.
+Raising `UNBOUND_INCOMING_NUM_TCP` (see Other Build Toggles) moves the point
+to N/2 + 1: none were seen at 40 in the days measured, and the appliance now
+runs 64. `FTL_MAX_TCP_CONNECTIONS` (32 here) caps FTL's TCP workers (one
+unbound connection each) at that half, so the shortening never starts and
+extra clients wait in FTL's 32-entry listen backlog instead. A connection
+beyond the last buffer is not refused by unbound either: it waits in
+unbound's 256-entry backlog.
+
+DoT session rung: FTL ends every TCP worker 300 s after it starts
+(`CHILD_LIFETIME` in its dnsmasq), and stunnel by default keeps an idle
+session for 12 hours, so a phone that never closes its DoT session held a
+worker until that 300 s kill. `DOT_IDLE_TIMEOUT=30` (see Other Build Toggles)
+lets stunnel reset a session after 30 s without traffic, which frees the
+worker; the phone reconnects on its next lookup.
 
 ### Cache Metrics: Why Unbound Reports Recursions, Not a Hit Ratio
 
@@ -404,11 +419,22 @@ first in stunnel's key-exchange list (stunnel's own default has no ML-KEM and re
 OpenSSL's PQ-first default) and limits TLS 1.2 to AEAD suites (AES-GCM, ChaCha20-Poly1305:
 no CBC, no SHA-1 MAC). TLS 1.3 is unchanged and TLS 1.2 stays available for older clients;
 read the negotiated version and group per connection with `debug = info` in
-`/etc/stunnel/dot.conf`. `UNBOUND_INCOMING_NUM_TCP` (an integer 1-40, default 10 =
-Unbound's own) writes `etc/unbound/unbound.conf.d/ke-incoming-tcp.conf` when it is not 10
-(see the TCP reuse rung above for why it matters). Above 40 the build refuses: this Unbound
-uses its built-in event loop with 1,024 descriptors and needs `incoming-num-tcp` + 984 at
-`outgoing-range` 960. `SYSCTL_HARDENING` (y/n,
+`/etc/stunnel/dot.conf`. `DOT_IDLE_TIMEOUT` (0 or 5-3600 seconds, default 0 = stunnel's
+own timeouts; only with `DOT_TERMINATOR=y`) appends `TIMEOUTidle = N` and
+`TIMEOUTclose = 2` to the `[dns-over-tls]` section (see the DoT session rung above).
+`UNBOUND_INCOMING_NUM_TCP` (default 10 = Unbound's own) writes
+`etc/unbound/unbound.conf.d/ke-incoming-tcp.conf` when it is not 10 (see the TCP reuse
+rung above for why it matters), and `UNBOUND_OUTGOING_RANGE` (default 960 = Unbound's own)
+writes `ke-outgoing-range.conf` when it is not 960. This Unbound uses its built-in event
+loop with 1,024 descriptors, so the build refuses any pair where
+`incoming-num-tcp + outgoing-range + 24` exceeds 1,024, or where `outgoing-range` is below
+600 (it must stay above the 512 queries per thread). `outgoing-range` is how many outbound
+UDP queries can be open at once, not the source-port pool: each query still uses a random
+port from the whole permitted range. `FTL_MAX_TCP_CONNECTIONS` (an integer, default 60 = FTL's own)
+adds `max-tcp-connections=N` as the first entry of `misc.dnsmasq_lines` in both
+`pihole.toml` copies when it is not 60. Any other value must be 1 to half of
+`UNBOUND_INCOMING_NUM_TCP` (32 with 64), or the build refuses it (see the TCP reuse rung
+above). `SYSCTL_HARDENING` (y/n,
 default n) installs `60-net-observe.conf` (no ICMP redirects in or out, strict reverse-path
 filter, martian logging) and `61-kernel-harden.conf` (`kptr_restrict`, `dmesg_restrict`;
 `dmesg` then needs sudo) under `/etc/sysctl.d`. The first file also carries

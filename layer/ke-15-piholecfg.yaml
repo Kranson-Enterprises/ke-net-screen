@@ -259,6 +259,39 @@ mmdebstrap:
       # mid-value in longer strings resolve too.
       sed -i "s/IGconf_network_ipaddress/$PIHOLE_IPV4/g" "$1/etc/pihole/pihole.toml" "$1/usr/local/src/pihole/pihole.toml"
       chmod 0644 "$1/etc/pihole/pihole.toml"
+      # FTL TCP workers (FTL_MAX_TCP_CONNECTIONS, IGconf_ke_ftl_max_tcp_connections); same
+      # hook item so the copies above are in scope (hook-split lesson). FTL forks one worker
+      # per client TCP/DoT connection and each holds one TCP connection to Unbound. Unbound
+      # gives every connection it accepts past half of incoming-num-tcp a timeout of 1.2 s
+      # or less that also runs during recursion, so slow cache misses are dropped and FTL
+      # answers REFUSED (EDE 23). At most half keeps Unbound below that point; extra clients
+      # wait in FTL's 32-entry listen backlog instead. 60 (FTL's default) writes nothing.
+      M=${IGconf_ke_ftl_max_tcp_connections:-60}
+      U=${IGconf_ke_unbound_incoming_num_tcp:-10}
+      case "$M$U" in
+        ''|*[!0-9]*) echo "ke-piholecfg: FTL_MAX_TCP_CONNECTIONS ('$M') and UNBOUND_INCOMING_NUM_TCP ('$U') must be integers" >&2; exit 1 ;;
+      esac
+      # Drop leading zeros (dash reads 020 as octal); not expr, which exits 1 on a 0 result.
+      M=$(echo "$M" | sed 's/^0*\([0-9]\)/\1/'); U=$(echo "$U" | sed 's/^0*\([0-9]\)/\1/')
+      if [ "$M" -ne 60 ]; then
+        if [ "$M" -lt 1 ] || [ "$M" -gt $((U / 2)) ]; then
+          echo "ke-piholecfg: FTL_MAX_TCP_CONNECTIONS=$M must be 1-$((U / 2)), at most half of UNBOUND_INCOMING_NUM_TCP=$U, or 60 for FTL's default" >&2; exit 1
+        fi
+        for T in "$1/etc/pihole/pihole.toml" "$1/usr/local/src/pihole/pihole.toml"; do
+          if [ "$(grep -c '^[[:space:]]*dnsmasq_lines = \[' "$T")" -ne 1 ] || grep -q 'max-tcp-connections' "$T"; then
+            echo "ke-piholecfg: $T needs exactly one misc.dnsmasq_lines array and no max-tcp-connections entry" >&2; exit 1
+          fi
+          # First entry of the array, for both an empty "[]" and an open "[" line.
+          sed -i -e "s/^\([[:space:]]*dnsmasq_lines = \[\)\]/\1 \"max-tcp-connections=$M\" ]/" -e t \
+            -e "s/^\([[:space:]]*dnsmasq_lines = \[\)/\1 \"max-tcp-connections=$M\",/" "$T"
+          if [ "$(grep -c "\"max-tcp-connections=$M\"" "$T")" -ne 1 ]; then
+            echo "ke-piholecfg: max-tcp-connections=$M was not added to $T" >&2; exit 1
+          fi
+        done
+        echo "ke-piholecfg: FTL max-tcp-connections $M (misc.dnsmasq_lines; Unbound incoming-num-tcp $U)"
+      else
+        echo "ke-piholecfg: FTL TCP workers left at FTL's default (60)"
+      fi
   customize-hooks:
     - |
       # Optional DNS-over-TLS terminator (IGconf_ke_dot_terminator=y): stunnel on
@@ -326,6 +359,34 @@ mmdebstrap:
       connect = 127.0.0.1:53
       cert = /etc/pihole/tls.pem
       EODOT
+        # DoT session lifecycle (DOT_IDLE_TIMEOUT, IGconf_ke_dot_idle_timeout): same hook item,
+        # appended to the [dns-over-tls] section, which ends the file. Each DoT session holds
+        # one FTL TCP worker, and FTL kills its workers 300 s after forking them
+        # (CHILD_LIFETIME), so phones that never close a session held a worker for 5 minutes:
+        # 32% of sessions held 75% of worker time (2026-11-26). A live trial at 30 s cut worker
+        # time per lookup by 55-72% with no fallback to plain DNS. 0 writes nothing.
+        IDLE=${IGconf_ke_dot_idle_timeout:-0}
+        case "$IDLE" in
+          ''|*[!0-9]*) echo "ke-piholecfg: DOT_IDLE_TIMEOUT must be 0 or 5-3600 (got '$IDLE')" >&2; exit 1 ;;
+        esac
+        IDLE=$(echo "$IDLE" | sed 's/^0*\([0-9]\)/\1/')
+        if [ "$IDLE" -ne 0 ]; then
+          if [ "$IDLE" -lt 5 ] || [ "$IDLE" -gt 3600 ]; then
+            echo "ke-piholecfg: DOT_IDLE_TIMEOUT=$IDLE must be 0 or 5-3600 seconds" >&2; exit 1
+          fi
+          cat >> "$1/etc/stunnel/dot.conf" <<-EOIDLE
+      ; DOT_IDLE_TIMEOUT=$IDLE. Close a session after this many seconds with no traffic in
+      ; either direction; stunnel resets both sockets, which frees the FTL worker, and the
+      ; phone reconnects on its next lookup. stunnel's own default is 12 hours.
+      TIMEOUTidle = $IDLE
+      ; Wait at most 2 s for the other side to finish closing (default 60 s): 97% of phones
+      ; answered within ~1 s, the rest never did (measured 2026-11-26).
+      TIMEOUTclose = 2
+      EOIDLE
+          echo "ke-piholecfg: DoT TIMEOUTidle $IDLE, TIMEOUTclose 2"
+        else
+          echo "ke-piholecfg: DoT session timeouts left at stunnel's defaults"
+        fi
         # stunnel opens its output log AFTER the setuid drop; the service account
         # cannot create files in /var/log, so guarantee the file every boot.
         install -d -m 0755 "$1/etc/tmpfiles.d"

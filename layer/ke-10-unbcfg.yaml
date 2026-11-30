@@ -70,16 +70,31 @@ mmdebstrap:
       # Pi-hole FTL forwards over TCP too, and with unbound's default of 10 a burst of more
       # than 5 connections makes unbound shorten its idle timeout and close connections FTL
       # is about to reuse (FTL then logs CONNECTION_ERROR and may answer REFUSED, EDE 23).
-      # 40 removed both on the appliance (live trial 2026-11-18..21). Range 1-40: this
-      # unbound uses the built-in event loop (1,024 fds) and needs N + 984 with
-      # outgoing-range 960, so above 40 it would cut outgoing-range. 10 (the default)
-      # writes nothing, leaving the image exactly as before.
+      # 40 removed both on the appliance (live trial 2026-11-18..21).
+      # Descriptor budget: this unbound uses the built-in event loop (1,024 fds), so one
+      # thread on one interface needs N + R + 24 <= 1,024 with R = outgoing-range
+      # (UNBOUND_OUTGOING_RANGE, IGconf_ke_unbound_outgoing_range). R is the number of
+      # outbound UDP sockets open at once; each query still uses a random port from the
+      # whole permitted range, and a query that finds no free socket waits, it is not
+      # dropped. R >= 600 keeps it above the 512 queries per thread, so the request list
+      # fills (and its overload counters fire) first. Defaults 10 / 960 write nothing.
       N=${IGconf_ke_unbound_incoming_num_tcp:-10}
-      case "$N" in
-        ''|*[!0-9]*) echo "ke-unbcfg: UNBOUND_INCOMING_NUM_TCP must be an integer 1-40 (got '$N')" >&2; exit 1 ;;
+      R=${IGconf_ke_unbound_outgoing_range:-960}
+      case "$N$R" in
+        ''|*[!0-9]*) echo "ke-unbcfg: UNBOUND_INCOMING_NUM_TCP ('$N') and UNBOUND_OUTGOING_RANGE ('$R') must be integers" >&2; exit 1 ;;
       esac
-      if [ "$N" -lt 1 ] || [ "$N" -gt 40 ]; then
-        echo "ke-unbcfg: UNBOUND_INCOMING_NUM_TCP=$N is outside 1-40 (fd budget: N + 984 <= 1024)" >&2; exit 1
+      # Drop leading zeros (dash reads 020 as octal); not expr, which exits 1 on a 0 result.
+      N=$(echo "$N" | sed 's/^0*\([0-9]\)/\1/'); R=$(echo "$R" | sed 's/^0*\([0-9]\)/\1/')
+      if [ "$N" -lt 1 ] || [ "$R" -lt 600 ] || [ $((N + R + 24)) -gt 1024 ]; then
+        echo "ke-unbcfg: incoming-num-tcp $N / outgoing-range $R: need N >= 1, R >= 600, N + R + 24 <= 1024 (fd budget)" >&2; exit 1
+      fi
+      if [ "$R" -ne 960 ]; then
+        printf '%s\n' "# Written at build time from UNBOUND_OUTGOING_RANGE (layer/ke-10-unbcfg.yaml)." \
+          "server:" "    outgoing-range: $R" > "$1/etc/unbound/unbound.conf.d/ke-outgoing-range.conf"
+        chmod 0644 "$1/etc/unbound/unbound.conf.d/ke-outgoing-range.conf"
+        echo "ke-unbcfg: outgoing-range $R (ke-outgoing-range.conf); descriptors $((N + R + 24)) of 1024"
+      else
+        echo "ke-unbcfg: outgoing-range left at unbound's default (960)"
       fi
       if [ "$N" -ne 10 ]; then
         printf '%s\n' "# Written at build time from UNBOUND_INCOMING_NUM_TCP (layer/ke-10-unbcfg.yaml)." \

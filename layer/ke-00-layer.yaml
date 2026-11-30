@@ -46,12 +46,43 @@
 #
 # X-Env-Var-unbound_incoming_num_tcp:
 # X-Env-Var-unbound_incoming_num_tcp-Desc: Unbound incoming-num-tcp (ke-unbcfg), an
-#  integer 1-40; the hook refuses anything else. 10 (Unbound's default) writes
-#  nothing; another value writes etc/unbound/unbound.conf.d/ke-incoming-tcp.conf.
+#  integer >= 1 with incoming + unbound_outgoing_range + 24 <= 1,024 (the built-in
+#  select() loop's descriptor budget); the hook refuses anything else. 10 (Unbound's
+#  default) writes nothing; another value writes
+#  etc/unbound/unbound.conf.d/ke-incoming-tcp.conf.
 #  Set from .env as UNBOUND_INCOMING_NUM_TCP via config/ke-net-screen.yaml.
 # X-Env-Var-unbound_incoming_num_tcp-Required: n
 # X-Env-Var-unbound_incoming_num_tcp-Valid: string-or-empty
 # X-Env-Var-unbound_incoming_num_tcp-Set: y
+#
+# X-Env-Var-unbound_outgoing_range:
+# X-Env-Var-unbound_outgoing_range-Desc: Unbound outgoing-range (ke-unbcfg), the number
+#  of outbound UDP sockets open at once; an integer >= 600 (above the 512 queries per
+#  thread) within the same descriptor budget. 960 (Unbound's default) writes nothing;
+#  another value writes etc/unbound/unbound.conf.d/ke-outgoing-range.conf.
+#  Set from .env as UNBOUND_OUTGOING_RANGE via config/ke-net-screen.yaml.
+# X-Env-Var-unbound_outgoing_range-Required: n
+# X-Env-Var-unbound_outgoing_range-Valid: string-or-empty
+# X-Env-Var-unbound_outgoing_range-Set: y
+#
+# X-Env-Var-dot_idle_timeout:
+# X-Env-Var-dot_idle_timeout-Desc: DoT session idle timeout in seconds (ke-piholecfg):
+#  0 (the default) or 5-3600. Not 0 adds "TIMEOUTidle = N" and "TIMEOUTclose = 2" to
+#  the [dns-over-tls] section of /etc/stunnel/dot.conf. Only with dot_terminator=y.
+#  Set from .env as DOT_IDLE_TIMEOUT via config/ke-net-screen.yaml.
+# X-Env-Var-dot_idle_timeout-Required: n
+# X-Env-Var-dot_idle_timeout-Valid: string-or-empty
+# X-Env-Var-dot_idle_timeout-Set: y
+#
+# X-Env-Var-ftl_max_tcp_connections:
+# X-Env-Var-ftl_max_tcp_connections-Desc: Pi-hole FTL TCP workers (ke-piholecfg), the
+#  dnsmasq option max-tcp-connections. 60 (FTL's default) writes nothing; another value
+#  must be 1 to half of unbound_incoming_num_tcp (the hook refuses anything else) and is
+#  added to misc.dnsmasq_lines in both pihole.toml copies.
+#  Set from .env as FTL_MAX_TCP_CONNECTIONS via config/ke-net-screen.yaml.
+# X-Env-Var-ftl_max_tcp_connections-Required: n
+# X-Env-Var-ftl_max_tcp_connections-Valid: string-or-empty
+# X-Env-Var-ftl_max_tcp_connections-Set: y
 #
 # X-Env-Var-sysctl_hardening:
 # X-Env-Var-sysctl_hardening-Desc: y installs two optional sysctl files (ke-knlcfg):

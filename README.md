@@ -74,7 +74,7 @@ The MIT license in this repository applies to the original ke-net-screen code an
 
 - **README** (this file) — build, deploy, cut over, operate.
 - **[CONFIG-OVERVIEW.md](CONFIG-OVERVIEW.md)** — how the appliance works and why: configuration flow from `.env` to the layers, deliberate platform decisions, the scheduled-maintenance table, log locations.
-- **[SCALING.md](SCALING.md)** — where the appliance's limits are, what changes from 10 to 100,000 client devices, how routers, segments and timing shape DNS quality, and how a single-board computer maps onto purpose-built network devices.
+- **[SCALING.md](SCALING.md)** — where the appliance's limits are, how much memory it needs (512 MB to 1 GB), what changes from 10 to 100,000 client devices, tuning tips, how routers, segments and timing shape DNS quality, and how a single-board computer maps onto purpose-built network devices.
 - **[RELEASE.md](RELEASE.md)** — the release process; see [Releases](#releases).
 
 ## Overview
@@ -95,7 +95,7 @@ The MIT license in this repository applies to the original ke-net-screen code an
 - **Observability:** hourly `net-snapshot` and `power-report` monitors and a daily DNS health check, each writing one journald record per run with full reports in self-rotating `/var/log` files; a monthly read-only maintenance bundle (full-card read scrub, database checks, journal verify, config backup); a log collector run from any LAN host.
 - **Unattended security upgrades** stay current daily; kernel/EEPROM activation is bounded by an optional operator-scheduled proving reboot (`schedule-reboot.sh`), and bootloader EEPROM updates are staged manually, never silently.
 - **SBOM per build**, corrected after source-built Unbound so the recorded package data matches what actually ships.
-- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `KE_FLASH_DISCARD`, ...).
+- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `KE_FLASH_DISCARD`, ...).
 
 ### Architecture
 

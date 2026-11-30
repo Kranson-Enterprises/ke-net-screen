@@ -319,10 +319,47 @@ UC=etc/unbound/unbound.conf.d/pi-hole.conf
 UT=etc/unbound/unbound.conf.d/ke-incoming-tcp.conf
 if [[ -f "$ROOT/$UT" ]]; then
     NTCP=$(sed -n 's/^[[:space:]]*incoming-num-tcp:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$ROOT/$UT")
-    if [[ -n "$NTCP" ]] && (( NTCP >= 1 && NTCP <= 40 )); then pass "unbound incoming-num-tcp $NTCP (UNBOUND_INCOMING_NUM_TCP; within the 1,024-fd budget)"
-    else fail "$UT: incoming-num-tcp '${NTCP:-?}' missing or outside 1-40"; fi
+    [[ -n "$NTCP" ]] || fail "$UT: no incoming-num-tcp line"
 else
     note "UNBOUND_INCOMING_NUM_TCP default: Unbound's incoming-num-tcp 10 (no drop-in)"
+fi
+# UNBOUND_OUTGOING_RANGE: a drop-in only when the value is not Unbound's default 960.
+UR=etc/unbound/unbound.conf.d/ke-outgoing-range.conf
+if [[ -f "$ROOT/$UR" ]]; then
+    NOUT=$(sed -n 's/^[[:space:]]*outgoing-range:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$ROOT/$UR")
+    [[ -n "$NOUT" ]] || fail "$UR: no outgoing-range line"
+else
+    note "UNBOUND_OUTGOING_RANGE default: Unbound's outgoing-range 960 (no drop-in)"
+fi
+# Budget of this select()-loop build (daemon/unbound.c checkrlimits; 1 thread, 1 interface):
+# incoming + outgoing + 24 <= 1,024, outgoing >= 600 (above 512 queries per thread).
+UN=${NTCP:-10}; UO=${NOUT:-960}
+if (( UN >= 1 && UO >= 600 && UN + UO + 24 <= 1024 )); then
+    pass "unbound descriptor budget: incoming-num-tcp $UN + outgoing-range $UO + 24 = $((UN + UO + 24)) of 1,024 ($((1024 - UN - UO - 24)) spare)"
+else
+    fail "unbound descriptor budget broken: incoming-num-tcp $UN, outgoing-range $UO (need >= 1, >= 600, sum + 24 <= 1,024)"
+fi
+# What Unbound itself resolves from the whole config (works although the first-boot trust
+# anchor is missing in the image).
+for o in incoming-num-tcp:$UN outgoing-range:$UO; do
+    got=$(inroot /usr/sbin/unbound-checkconf -o "${o%%:*}" /etc/unbound/unbound.conf 2>/dev/null | tail -1 || true)
+    if [[ "$got" == "${o#*:}" ]]; then pass "unbound-checkconf -o ${o%%:*} = $got"
+    else fail "unbound-checkconf -o ${o%%:*} = '${got:-?}', expected ${o#*:}"; fi
+done
+# FTL_MAX_TCP_CONNECTIONS: a misc.dnsmasq_lines entry only when the value is not FTL's 60.
+# Rung rule: at most half of Unbound's incoming-num-tcp. Past half, Unbound gives each new
+# connection a timeout of 1.2 s or less that also runs during recursion (EDE 23 rung).
+PH=etc/pihole/pihole.toml
+FM=$(grep -oE '"max-tcp-connections=[0-9]+"' "$ROOT/$PH" 2>/dev/null | grep -oE '[0-9]+' || true)
+FC=$(grep -c . <<<"$FM" || true)
+if (( FC > 1 )); then fail "$PH: $FC max-tcp-connections entries (expected at most one)"
+elif [[ -n "$FM" ]]; then
+    if (( FM >= 1 && FM <= UN / 2 )); then pass "FTL max-tcp-connections $FM, at most half of Unbound's $UN incoming TCP (FTL_MAX_TCP_CONNECTIONS; overflow waits at FTL)"
+    else fail "FTL max-tcp-connections $FM is above half of Unbound's incoming-num-tcp $UN (Unbound would shorten timeouts: EDE 23)"; fi
+elif (( 60 <= UN / 2 )); then
+    pass "FTL_MAX_TCP_CONNECTIONS default: FTL's 60 TCP workers, at most half of Unbound's $UN incoming TCP"
+else
+    note "FTL_MAX_TCP_CONNECTIONS default: FTL's 60 TCP workers feed Unbound's $UN incoming TCP buffers (inverted rung, see SCALING.md)"
 fi
 has $UC '^\s*interface: 127\.0\.0\.1'       && pass "unbound listens on loopback only" || fail "unbound interface is not loopback"
 if grep -E '^\s*interface:' "$ROOT/$UC" | grep -qvE '127\.0\.0\.1|::1'; then fail "unbound has a non-loopback interface line"; else pass "no non-loopback unbound interface"; fi
@@ -343,6 +380,18 @@ if has $SD '^\s*curves\s*=' || has $SD '^\s*ciphers\s*='; then
     has $SD '^ciphers = ECDHE\+AESGCM:ECDHE\+CHACHA20$' && pass "DoT TLS 1.2 limited to AEAD suites (no CBC, no SHA-1 MAC)" || fail "DoT ciphers line is not the AEAD-only list"
 elif [[ -s "$ROOT/$SD" ]]; then
     note "DOT_TLS_HARDENING off: stunnel default groups (no ML-KEM) and TLS 1.2 CBC suites accepted"
+fi
+# DOT_IDLE_TIMEOUT: TIMEOUTidle (5-3600) plus TIMEOUTclose = 2, appended to [dns-over-tls].
+if has $SD '^\s*TIMEOUT(idle|close)\s*='; then
+    DI=$(sed -n 's/^TIMEOUTidle = \([0-9][0-9]*\)$/\1/p' "$ROOT/$SD")
+    if [[ -n "$DI" ]] && (( DI >= 5 && DI <= 3600 )) && has $SD '^TIMEOUTclose = 2$' \
+        && [[ "$(grep -E '^\[|^TIMEOUT' "$ROOT/$SD" | sed -n '/^\[dns-over-tls\]/,$p' | grep -c '^TIMEOUT')" == 2 ]]; then
+        pass "DoT sessions: TIMEOUTidle $DI, TIMEOUTclose 2 in [dns-over-tls] (DOT_IDLE_TIMEOUT; idle sessions free their FTL worker)"
+    else
+        fail "DoT TIMEOUT lines present but not TIMEOUTidle 5-3600 + TIMEOUTclose 2 inside [dns-over-tls]"
+    fi
+elif [[ -s "$ROOT/$SD" ]]; then
+    note "DOT_IDLE_TIMEOUT off: stunnel's default timeouts (idle 12 h; FTL ends DoT workers after 300 s)"
 fi
 if [[ -e "$ROOT/etc/pihole/tls.pem" ]]; then fail "tls.pem (private key) baked into the image"; else pass "no TLS private key baked in (issued at first boot)"; fi
 KEYS=$(grep -rlE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' "$ROOT/etc" "$ROOT/usr/local" "$ROOT/root" "$ROOT/home" 2>/dev/null | grep -vE '/ssl/private/ssl-cert-snakeoil\.key$' | sed "s|$ROOT||" | tr '\n' ' ')
@@ -371,7 +420,10 @@ if [[ -f "$REPO/private/pihole.toml" ]]; then
     c=etc/pihole/pihole.toml
     # Report key NAMES only. Other differing lines (list entries such as dhcp.hosts
     # "MAC,IP,name", comments) are counted, never printed: they hold household data.
-    DIFFL=$(diff "$REPO/private/pihole.toml" "$ROOT/$c" 2>/dev/null | grep '^[<>]' | sed -E 's/^[<>]\s*//')
+    # Undo the build-added FTL_MAX_TCP_CONNECTIONS entry first (ke-piholecfg makes it the
+    # first element of misc.dnsmasq_lines); section G checks its value.
+    DIFFL=$(diff "$REPO/private/pihole.toml" <(sed -E -e 's/^(\s*dnsmasq_lines = \[) "max-tcp-connections=[0-9]+" \]/\1]/' \
+        -e 's/^(\s*dnsmasq_lines = \[) "max-tcp-connections=[0-9]+",/\1/' "$ROOT/$c" 2>/dev/null) 2>/dev/null | grep '^[<>]' | sed -E 's/^[<>]\s*//' || true)
     DK=$(grep -E '^[A-Za-z0-9_.-]+\s*=' <<<"$DIFFL" | sed -E 's/\s*=.*//' | sort -u | tr '\n' ' ')
     NL=$(grep -cvE '^[A-Za-z0-9_.-]+\s*=|^\s*$' <<<"$DIFFL")
     if [[ ! -f "$ROOT/$c" ]]; then fail "no pihole.toml in the image"
