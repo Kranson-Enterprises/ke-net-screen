@@ -1,6 +1,9 @@
 # Release Process
 
-This project uses a lightweight manual release process while CI jobs remain disabled.
+This project uses a lightweight manual release process. CI is the Gitea workflow,
+`.gitea/workflows/ci.yml`, for the self-hosted runner: it validates on a push, and the
+full image build is started by hand. The GitHub workflow, whose jobs were all disabled,
+was retired on 2026-12-05.
 
 ## One-Shot Local Preparation
 
