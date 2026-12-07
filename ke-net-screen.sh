@@ -181,6 +181,7 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
   # Optional keys: an unset placeholder must still expand (to empty) in the config.
   export PIHOLE_REGEX_DENY="${PIHOLE_REGEX_DENY:-}"
+  export PIHOLE_EXACT_ALLOW="${PIHOLE_EXACT_ALLOW:-}"
   # Unbound extra toolchain hardening (fortify 3 + stack-clash): y/n toggle from
   # .env; default off so builds stay portable to toolchains without support.
   export UNBOUND_EXTRA_HARDENING="${UNBOUND_EXTRA_HARDENING:-n}"
@@ -209,6 +210,9 @@ if [[ -f "$ENV_FILE" ]]; then
   export SYSCTL_NO_TIOCSTI="${SYSCTL_NO_TIOCSTI:-n}"
   export SYSCTL_NO_LDISC_AUTOLOAD="${SYSCTL_NO_LDISC_AUTOLOAD:-n}"
   export SYSCTL_NO_IO_URING="${SYSCTL_NO_IO_URING:-n}"
+  # Home guide (rendered README, ke-menu, one login line): y/n toggle from .env.
+  # Default y by the owner's decision (2026-12-06): the guide ships unless turned off.
+  export KE_HOME_GUIDE="${KE_HOME_GUIDE:-y}"
   set +a
 fi
 
@@ -515,12 +519,16 @@ if [[ -z "${installer_candidates[0]:-}" ]]; then
 fi
 echo "[pihole] Verified: first-boot installer present in rootfs at ${installer_candidates[0]}"
 
-# sudo rpi-imager --cli "$OUTDIR/image-deb13-arm64-splash/deb13-arm64-splash.img" /dev/mmcblk0
-
-# sudo rpi-imager --cli --disable-verify --disable-eject "$OUTDIR/image-deb13-arm64-splash/deb13-arm64-splash.img" /dev/mmcblk0
-
 if [[ $BUILD_ONLY -eq 0 ]]; then
-  sudo rpi-imager --cli --disable-verify "$OUTDIR/image-deb13-arm64-splash/deb13-arm64-splash.img" "$SD_DEVICE"
+  # rpi-image-gen >= v2.10.0 appends its version to the image directory
+  # (image-deb13-arm64-splash-v2.10.0); older releases used the bare name. Take the newest.
+  IMAGE_FILE=$(ls -1t "$OUTDIR"/image-deb13-arm64-splash*/deb13-arm64-splash.img 2>/dev/null | head -n1 || true)
+  if [[ -z "$IMAGE_FILE" ]]; then
+    echo "ERROR: no deb13-arm64-splash.img under $OUTDIR/image-deb13-arm64-splash*/; nothing to flash." >&2
+    exit 1
+  fi
+  echo "Flashing $IMAGE_FILE to $SD_DEVICE"
+  sudo rpi-imager --cli --disable-verify "$IMAGE_FILE" "$SD_DEVICE"
   echo "SD card setup complete."
 else
   echo "Build-only mode complete. Image artifacts are in $OUTDIR"

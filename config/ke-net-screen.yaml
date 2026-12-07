@@ -40,6 +40,9 @@ ke:
   # Semicolon-separated regex deny entries imported at first boot; empty = none.
   # e.g. PIHOLE_REGEX_DENY='^wpad\.' in .env blocks Web Proxy Auto-Discovery lookups.
   pihole_regex_deny: $PIHOLE_REGEX_DENY
+  # Semicolon-separated exact allow domains imported at first boot; empty = none.
+  # e.g. PIHOLE_EXACT_ALLOW='github.com' when a blocklist starts listing a name you need.
+  pihole_exact_allow: $PIHOLE_EXACT_ALLOW
   dot_terminator: $DOT_TERMINATOR
   # y: ML-KEM-first key exchange and AEAD-only TLS 1.2 on the DoT terminator.
   dot_tls_hardening: $DOT_TLS_HARDENING
@@ -58,6 +61,8 @@ ke:
   sysctl_no_tiocsti: $SYSCTL_NO_TIOCSTI
   sysctl_no_ldisc_autoload: $SYSCTL_NO_LDISC_AUTOLOAD
   sysctl_no_io_uring: $SYSCTL_NO_IO_URING
+  # y installs the home guide: rendered README, ke-menu, one login line; n = none.
+  home_guide: $KE_HOME_GUIDE
 
 network:
   interface: $NETWORK_INTERFACE

@@ -1,7 +1,7 @@
-# Gitea Actions CI (self-hosted Gitea + runner). When .gitea/workflows/ exists, Gitea reads only
-# this directory and ignores .github/workflows/; GitHub never reads .gitea/. GitHub's
-# .github/workflows/ci.yml therefore stays as it is, and this file can diverge for the
-# self-hosted runner: container jobs on native arm64, no privileged mode, no host mounts.
+# Gitea Actions CI (self-hosted Gitea + runner), the project's only CI. Gitea reads only
+# .gitea/workflows/ once it exists, and GitHub never reads .gitea/, so there is no
+# .github/workflows/ any more. The jobs suit the self-hosted runner: container jobs on native
+# arm64, no host mounts, and privileged (rootless) only for the manual integration build.
 name: ke-net-screen-ci
 
 on:
@@ -52,10 +52,13 @@ jobs:
           SUDO=; [ "$(id -u)" -eq 0 ] || SUDO=sudo
           $SUDO apt-get update -qq
           $SUDO apt-get install -y -qq --no-install-recommends \
-            python3 python3-yaml python3-debian dpkg-dev dbus-user-session
+            python3 python3-yaml python3-debian dpkg-dev dbus-user-session shellcheck
 
-      - name: Validate shell scripts
-        run: bash -n ke-net-screen.sh
+      # Every tracked shell and Python script (bash -n / sh -n, ast.parse) and shellcheck
+      # -S error; the same script scripts/pre-release-check.sh runs, here with shellcheck
+      # required rather than skipped.
+      - name: Validate scripts
+        run: scripts/syntax-check.sh --require-shellcheck
 
       - name: Validate layer metadata
         run: ./rpi-image-gen/rpi-image-gen metadata --lint ./layer/ke-00-layer.yaml

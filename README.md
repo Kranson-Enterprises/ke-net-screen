@@ -56,6 +56,7 @@ The MIT license in this repository applies to the original ke-net-screen code an
   - [Post-Boot Acceptance Checks](#post-boot-acceptance-checks)
 - [Router Cutover Workflow](#router-cutover-workflow)
 - [Operating the Appliance](#operating-the-appliance)
+  - [Home Guide and ke-menu](#home-guide-and-ke-menu)
   - [Collecting Logs from a LAN Host](#collecting-logs-from-a-lan-host)
   - [Adlist Backups](#adlist-backups)
   - [Env Toggles and Regex Deny (WPAD)](#env-toggles-and-regex-deny-wpad)
@@ -94,8 +95,9 @@ The MIT license in this repository applies to the original ke-net-screen code an
 - **Certificate lifecycle handled:** FTL auto-rotates its certificate ~2 days before expiry; a path unit propagates the new certificate to the DoT terminator (fingerprint-guarded so only real changes restart it), and `verify-certs.sh` proves the served-vs-file state across every TLS consumer on demand.
 - **Observability:** hourly `net-snapshot` and `power-report` monitors and a daily DNS health check, each writing one journald record per run with full reports in self-rotating `/var/log` files; a monthly read-only maintenance bundle (full-card read scrub, database checks, journal verify, config backup); a log collector run from any LAN host.
 - **Unattended security upgrades** stay current daily; kernel/EEPROM activation is bounded by an optional operator-scheduled proving reboot (`schedule-reboot.sh`), and bootloader EEPROM updates are staged manually, never silently.
+- **Explains itself:** `~/ke-net-screen-home-README.txt` states this image's facts (build commit and date, versions, DoT, tuning, DHCP lease) and daily and after-reflash steps; `ke-menu` gives a status screen and the tools in groups. One login line names `ke-menu` (`KE_HOME_GUIDE`, default y).
 - **SBOM per build**, corrected after source-built Unbound so the recorded package data matches what actually ships.
-- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `KE_FLASH_DISCARD`, ...).
+- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `PIHOLE_EXACT_ALLOW`, `KE_FLASH_DISCARD`, ...). One toggle defaults on by the owner's decision: `KE_HOME_GUIDE=y` (the box's own guide and menu, below).
 
 ### Architecture
 
@@ -114,6 +116,28 @@ flowchart LR
 Unbound accepts queries only from loopback, so the LAN's one DNS door is FTL (plus the TLS-wrapped 853 path, which also lands on FTL). The admin UI is served over HTTPS on the appliance's LAN address.
 
 ### Network Configuration
+
+Where the appliance sits on a home network after cutover (roles and ports only; the inside
+of the box is the [Architecture](#architecture) diagram above):
+
+```mermaid
+graph TD
+    ISP[Cloud: ISP] --> HomeGateway[Gateway: Home Gateway<br/>routing, Wi-Fi]
+    HomeGateway --> LAN[LAN: switch and Wi-Fi]
+    LAN --> Appliance[ke-net-screen appliance<br/>Pi-hole: DNS 53, DHCP 67, NTP 123, admin 443]
+    LAN --> Clients[Computers, TVs, printers]
+    LAN --> Phones[Phones: Private DNS automatic]
+    HomeGateway -.->|DHCP handed over at cutover| Appliance
+    Clients -->|DNS, port 53| Appliance
+    Phones -->|DNS over TLS, port 853| Appliance
+    Appliance -->|same box| Resolver[Unbound: recursive resolver<br/>loopback port 5335]
+    Resolver -->|out through the gateway| Roots[Root and authoritative DNS servers]
+```
+
+The gateway keeps routing and Wi-Fi. Its DHCP server is switched off at cutover, and the
+appliance's DHCP gives every device its address with the appliance as the DNS server, so no
+device needs manual settings. Phones that try DNS over TLS on their own get it on port 853,
+with the same filtering. Unbound's lookups leave through the gateway like any other traffic.
 
 What the appliance provides to the LAN once deployed:
 
@@ -176,6 +200,13 @@ Use build-only mode to generate artifacts without writing to SD card:
 ```
 
 Build-only output is written under the generated build directory (for example: `ke-net-screen-build/`).
+
+Check a finished build with `./scripts/validate-deploy-artifacts.sh`. Phase 1 checks the deploy
+artifacts (image, SBOM, manifest, IDP bundle); phase 2 runs read-only checks of what the
+image's root filesystem contains: SSH, accounts and privilege, file permissions, kernel and
+sysctl settings, systemd units, service configuration, leak checks and the home guide. Add
+`--build-log FILE` to also scan the build log for copy and missing-file errors. Every release
+runs it ([RELEASE.md](RELEASE.md), section 4).
 If you run the default mode and provide a missing/nonexistent device path, the script automatically falls back to build-only and skips flashing.
 The `PIHOLE_PASSWORD` value is embedded into a one-time secret file on the boot partition during image build, applied on first boot, and then deleted by the first-boot setup script.
 
@@ -227,6 +258,30 @@ sudo ./install_deps.sh
 ```
 
 The `.gitmodules` file contains reference to the actual builder executables required. This repository provides a layering template example to enable a small lab or home network DNS server. See [Working with the Submodules](#working-with-the-submodules) for forking options and update commands.
+
+### 4. What the Build Host Must Provide
+
+What the build, the validator and the release check assume of the host. `./ke-net-screen.sh
+--preflight` checks the rows marked *preflight* and stops at the first one missing.
+
+| Requirement | Needed by | When it is missing |
+|---|---|---|
+| Raspberry Pi OS or Debian 12/13 on arm64 | rpi-image-gen (its supported hosts); the validator, which runs the image's own binaries in a chroot | Other hosts need QEMU and are unsupported; the validator's chroot checks fail |
+| rpi-image-gen's packages: `sudo ./install_deps.sh` in `rpi-image-gen/` (mmdebstrap, podman, uidmap, dosfstools, ...) | rpi-image-gen | The build stops at the missing tool |
+| A subordinate ID range for the build user in `/etc/subuid` and `/etc/subgid` (Debian's `adduser` adds one) | The rootless build (mmdebstrap and `podman unshare`) | The build cannot create files owned by the image's accounts |
+| `git sudo fdisk parted mkfs dd lsblk` | `ke-net-screen.sh` in every mode (*preflight*) | Preflight stops: `Error: <tool> is not installed` |
+| `rpi-imager` | Flashing only (*preflight*); `--build-only` and `--preflight` skip it | Preflight stops |
+| 12 GiB free (`MIN_FREE_MB=12288`) on the repository's file system | The build (*preflight*) | Preflight stops |
+| The submodules checked out (`rpi-image-gen/rpi-image-gen` executable) | The build (*preflight*) | Preflight stops: run `git submodule init && git submodule update` |
+| `PIHOLE_PASSWORD`, in the shell or `.env.production` | The build (*preflight*) | Preflight stops |
+| `deb.debian.org` resolves | The build fetches every package | Preflight only warns; the build then fails |
+| `gcc make libssl-dev libexpat1-dev` | `--source-unbound` (`scripts/build-unbound.sh`) | `build-unbound.sh` stops and names the package |
+| `podman` | The validator's rootfs checks; removing build-owned files | After a build the rootfs checks are skipped with a warning; removal falls back to `sudo rm` |
+| `zstd`, `readelf` (binutils), `systemd-analyze`, `unshare` | Single validator checks (image bundle, hardening flags, unit files, `sshd -t`) | That check is skipped |
+| `bash python3 git`; `systemd-analyze` and `shellcheck` optional | `scripts/pre-release-check.sh` | Without `systemd-analyze` the unit checks are skipped; without `shellcheck` the lint step prints a note (the Gitea CI job requires it) |
+
+The LAN tools in `home/scripts/network/` run from any LAN host, not only the build host:
+`collect-appliance-logs.sh` needs `ssh`, `dns-battery.py` needs `python3`.
 
 ## Configure
 
@@ -339,11 +394,11 @@ Note: partitions are not expanded at first boot — the root filesystem keeps it
 flowchart LR
     E[.env<br/>your values] --> Y[config/ke-net-screen.yaml]
     Y --> G[rpi-image-gen<br/>submodule]
-    L[layer/ke-00 .. ke-25] --> G
+    L[layer/ke-00 .. ke-30] --> G
     V[vendors/unbound<br/>source build] -- staged artifacts<br/>+ dpkg diversions --> G
     G --> I[deb13-arm64-splash.img<br/>+ SBOM + manifest]
     I -- SD write --> SD[(SD card)]
-    K[pre-release-check +<br/>check-unbound-build] -. verify .-> I
+    K[pre-release-check +<br/>check-unbound-build +<br/>validate-deploy-artifacts] -. verify .-> I
 ```
 
 The build uses the submodule rpi-image-gen executable. It utilizes configuration from the ke-net-screen config and layer folders.
@@ -354,7 +409,7 @@ The ./layer folder utilize META dependencies and variable expansion to feed the 
 
 ```bash
 ./config/ke-net-screen   # Assigned values
-./layer/ke-00-layer      # X-Env-Layer-Requires creates ordered dependencies
+./layer/ke-00-layer      # X-Env-Layer-Requires creates ordered dependencies; its late hooks quiet first-boot sysusers and purge orphaned packages
 ./layer/ke-03-knlcfg     # Set US locale, assigns kernel, cmdline, config.txt settings
 ./layer/ke-05-netcfg     # Variable expansion to configure network
 ./layer/ke-08-unbsrccfg  # Optional source-built unbound artifact install layer (from build staging)
@@ -362,6 +417,7 @@ The ./layer folder utilize META dependencies and variable expansion to feed the 
 ./layer/ke-15-piholecfg  # Stages and configures first boot install and configure pi-hole with unbound
 ./layer/ke-20-avhicfg    # Install and secure hardening of mDNS/AppleTalk/Avahi-daemon
 ./layer/ke-25-monitor    # Monitoring: dns-health-check, net-snapshot, power-report timers + log collector; requires avhicfg
+./layer/ke-30-guide      # Home guide: rendered README, ke-menu, login hint (KE_HOME_GUIDE); requires monitor, unbsrccfg
 ```
 
 Run the build:
@@ -381,7 +437,16 @@ The layers and boot files bake in a few appliance-focused defaults:
   on sporadic DNS bursts at ondemand-class idle power.
 - Wi-Fi and Bluetooth are disabled at the firmware level
   (`dtoverlay=disable-wifi`, `dtoverlay=disable-bt`) and the `iwd` wireless
-  daemon is removed from the image — this is a wired-only appliance.
+  daemon is removed from the image — this is a wired-only appliance. The late hook
+  `layer/ke-00-layer.d/hooks/late/customize90-purge-orphans` then purges the libraries only
+  such removed packages used, so unattended-upgrades has nothing to remove on a new card's
+  first day; the deploy validator checks that `apt-get -s autoremove` in the image removes
+  nothing.
+- Audio is off (`dtparam=audio=off`). `alsa-utils` stays installed because raspi-config
+  depends on it, but its udev rule `90-alsa-restore.rules` is masked (a link to `/dev/null`
+  in `/etc/udev/rules.d`): the packaged rule jumps to a label it no longer defines, and
+  udevd warned about it on every boot. The deploy validator runs `udevadm verify` on every
+  udev rules file in the image.
 - Dirty writeback is bounded in bytes (`etc/sysctl.d/20-iodiskperf.conf`,
   64 MiB hard / 16 MiB background) so write bursts cannot queue minutes of
   SD-card flushing.
@@ -390,6 +455,12 @@ The layers and boot files bake in a few appliance-focused defaults:
 - `KE_FLASH_DISCARD=1` (in `.env`, default `0`) adds a stepped full-device
   discard before flashing to reset the card's wear-leveling state; the default
   keeps the fast 34-sector wipe only.
+- A quiet first boot: rpi-image-gen's account registry
+  (`/usr/lib/sysusers.d/00-account-registry.conf`, since v2.10.0) repeats system accounts
+  that packages also declare, and systemd-sysusers warns about each repeat. The late hook
+  `layer/ke-00-layer.d/hooks/late/postbuild20-sysusers-registry` removes the repeats; the
+  registry still pins every account no package declares, and the deploy validator checks
+  that a sysusers dry run in the image reports no conflicts.
 
 ### Build With Password
 
@@ -439,13 +510,13 @@ Layer wiring for source-mode support is controlled in `layer/ke-00-layer.yaml` u
 Current default includes `ke-unbsrccfg`:
 
 ```text
-# X-Env-Layer-Requires: systemd-net-min,ke-unbsrccfg,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor
+# X-Env-Layer-Requires: systemd-net-min,ke-unbsrccfg,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor,ke-guide
 ```
 
 To disable source-artifact install behavior, remove `ke-unbsrccfg` from the list:
 
 ```text
-# X-Env-Layer-Requires: systemd-net-min,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor
+# X-Env-Layer-Requires: systemd-net-min,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor,ke-guide
 ```
 
 To re-enable it later, add `ke-unbsrccfg` back into `X-Env-Layer-Requires`.
@@ -711,6 +782,26 @@ flowchart TD
 
 ## Operating the Appliance
 
+### Home Guide and ke-menu
+
+With `KE_HOME_GUIDE=y` (the default) the box explains itself. The `ke-guide` layer renders
+`~/ke-net-screen-home-README.txt` at build time from the values the build uses: build commit
+and date, Debian, Pi-hole installer and Unbound versions, DoT on or off, the Unbound and FTL
+connection settings, the DHCP lease, the admin page address, the logs, what to do when
+something is wrong (including how to run the house without the box), and the steps after a
+reflash (first-boot wait, host-key check, card-local settings to set again). The template is
+`home/guide/ke-net-screen-home-README.txt.in`; it holds placeholders, never site data.
+
+`ke-menu` opens a status screen (Pi-hole, Unbound, DoT and DHCP up, uptime, card, SoC
+temperature, last health check, scheduled reboot, admin certificate expiry; every state in
+words: OK, off or PROBLEM) and the appliance tools in groups, with whiptail (arrow keys,
+Enter, Esc) or as plain numbered text (`--plain`, easier with a screen reader). It only
+looks by default: choices marked `[sudo]` show the exact command and ask before they run.
+The groups come from `home/guide/ke-menu-groups.map`; `ke-menu --check` fails when a tool in
+`/usr/local/bin` is missing from the map, and the deploy validator runs it on every build.
+One login line from `/etc/update-motd.d/95-ke-net-screen` names `ke-menu`, which also opens
+the guide; the menu never opens by itself. `KE_HOME_GUIDE=n` installs none of it.
+
 ### Collecting Logs from a LAN Host
 
 `home/scripts/network/collect-appliance-logs.sh <appliance-ip>` pulls the journal, the
@@ -737,6 +828,10 @@ Set `PIHOLE_REGEX_DENY` in `.env` (for example `^wpad\.`) to import Pi-hole rege
 on first boot; it is empty by default. On the appliance, `~/scripts/wpad-block.sh --on` or `--off`
 toggles the WPAD entry at run time with a domain-list backup in `~/pihole-backups/` and a
 `--restore` path. See CONFIG-OVERVIEW for how the `ke.` variables flow from `.env` to the layers.
+
+`PIHOLE_EXACT_ALLOW` (for example `github.com`, semicolon-separated, empty by default) imports
+Pi-hole exact allow entries on first boot the same way. Use it when a blocklist starts listing a
+domain you need: the allow entry wins for that one name and the rest of the list keeps working.
 
 Two more `.env` toggles follow the same pattern (default off; development/production enable
 them): `UNBOUND_EXTRA_HARDENING=y` compiles the source-built Unbound with fortify level 3 and

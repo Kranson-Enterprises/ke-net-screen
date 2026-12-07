@@ -1,0 +1,22 @@
+#!/bin/bash
+# customize90-purge-orphans (ke-00-layer, late customize hook): ship no orphaned packages.
+#
+# A package installed only as another one's dependency stays behind when that package is
+# removed: the ke-05 iwd purge leaves libell0. unattended-upgrades removes such orphans on a
+# new card's first day (Remove-Unused-Dependencies), so the card changed under its first
+# day's checks. This purges them at build instead. Late customize hooks run after every
+# layer's own customize hooks, so this is the build's last package step.
+#
+# Usage (rpi-image-gen runs it inside the build's chroot setup): customize90-purge-orphans ROOTFS
+# scripts/validate-deploy-artifacts.sh checks that `apt-get -s autoremove` in the image
+# removes nothing.
+set -euo pipefail
+
+fs=${1:?usage: customize90-purge-orphans ROOTFS}
+orphans=$(chroot "$fs" apt-get -s autoremove | awk '$1 == "Remv" || $1 == "Purg" { printf "%s ", $2 }')
+if [[ -z $orphans ]]; then
+    echo "ke-00: no orphaned packages"
+    exit 0
+fi
+echo "ke-00: purging orphaned packages: $orphans"
+chroot "$fs" env DEBIAN_FRONTEND=noninteractive apt-get -y autoremove --purge

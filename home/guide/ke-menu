@@ -1,0 +1,419 @@
+#!/bin/bash
+# ke-menu — the appliance menu: a status screen and the tools in /usr/local/bin, grouped.
+# Installed by the ke-guide layer (KE_HOME_GUIDE=y). It never opens by itself; the login
+# message points to it.
+#
+# Usage:
+#   ke-menu                  the menu (whiptail when present, else numbered text)
+#   ke-menu --plain          numbered text menu even when whiptail is present
+#   ke-menu --status         print the status screen and exit
+#   ke-menu --list           print the groups and their choices and exit
+#   ke-menu --check [--allow-missing NAME]...
+#                            check the groups map against /usr/local/bin; exit 1 on a problem
+#                            (NAME: a listed tool that may be absent, e.g. pihole before first boot)
+#   ke-menu --help
+#
+# Read-only by default: the status screen and unmarked choices change nothing. Choices
+# marked [sudo] run as administrator or ask for your password; the menu shows the exact
+# command and asks before running them. Status is written in words (OK, PROBLEM, off),
+# never shown by colour alone.
+#
+# Files: /usr/local/share/ke-net-screen/ke-menu-groups.map  the groups map (format inside)
+#        /usr/local/share/ke-net-screen/image-info          build facts for the status screen
+set -uo pipefail
+
+SHARE=${KE_MENU_SHARE:-/usr/local/share/ke-net-screen}   # env overrides are for tests only
+MAP=${KE_MENU_MAP:-$SHARE/ke-menu-groups.map}
+BIN=${KE_MENU_BIN:-/usr/local/bin}
+INFO=$SHARE/image-info
+HEALTH_LOG=/var/log/dns-health.log
+
+declare -a E_GROUP=() E_ACCESS=() E_CMD=() E_DESC=() GROUP_ORDER=() ALLOW_MISSING=()
+CHOICE=0
+UI=plain
+TMP=""
+trap '[[ -n $TMP ]] && rm -f "$TMP"' EXIT
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
+
+load_map() {
+    [[ -r $MAP ]] || { echo "ke-menu: cannot read the groups map $MAP" >&2; return 1; }
+    local line g a c d x known
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+        IFS='|' read -r g a c d <<<"$line"
+        g=$(trim "$g"); a=$(trim "$a"); c=$(trim "$c"); d=$(trim "${d:-}")
+        E_GROUP+=("$g"); E_ACCESS+=("$a"); E_CMD+=("$c"); E_DESC+=("$d")
+        [[ $a == omit || $g == - ]] && continue
+        known=0
+        for x in "${GROUP_ORDER[@]}"; do [[ $x == "$g" ]] && known=1; done
+        (( known )) || GROUP_ORDER+=("$g")
+    done < "$MAP"
+}
+
+available() {   # available <entry index>
+    local cmd=${E_CMD[$1]}
+    if [[ ${E_ACCESS[$1]} == doc ]]; then [[ -r $cmd ]]; else [[ -x $BIN/${cmd%% *} ]]; fi
+}
+
+label() {       # label <entry index>: the description, with [sudo] when it needs a password
+    case ${E_ACCESS[$1]} in
+        sudo|asks) printf '%s [sudo]' "${E_DESC[$1]}" ;;
+        *)         printf '%s' "${E_DESC[$1]}" ;;
+    esac
+}
+
+# ------------------------------------------------------------------ status screen
+svc_load() { systemctl show -p LoadState --value "$1" 2>/dev/null; }
+listening() { [[ -n $(ss -H -l -n "-$1" "sport = :$2" 2>/dev/null) ]]; }   # listening t|u <port>
+
+# Every value fits 53 columns: the label column takes 21, and whiptail's text box leaves 74
+# usable on an 80-column screen. A longer value wraps and breaks the table.
+when_fmt() { date -d "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || printf '%s' "$1"; }
+
+st_service() {  # st_service <unit> <tcp port> [text when the unit is missing]
+    local u=$1 port=$2 act name=${1%.service}
+    if [[ $(svc_load "$u") != loaded ]]; then printf '%s' "${3:-PROBLEM: not installed}"; return; fi
+    act=$(systemctl is-active "$u" 2>/dev/null)
+    case $act in
+        active)
+            if listening t "$port"; then printf 'OK, running, answering on port %s' "$port"
+            else printf 'PROBLEM: running but not answering on port %s' "$port"; fi ;;
+        activating|reloading) printf 'starting up; check again in a minute' ;;
+        inactive) printf 'PROBLEM: stopped; log: journalctl -u %s' "$name" ;;
+        *)        printf 'PROBLEM: %s; log: journalctl -u %s' "${act:-unknown}" "$name" ;;
+    esac
+}
+
+st_dot() {
+    if [[ $(svc_load stunnel@dot.service) != loaded ]]; then printf 'off on this box'; return; fi
+    st_service stunnel@dot.service 853
+}
+
+st_dhcp() {
+    if listening u 67; then printf 'on: Pi-hole gives each device its address'
+    else printf 'off: another device, usually the router, does this'; fi
+}
+
+st_card() {
+    local src disk name use pct ro=""
+    # The root source can be a link (rpi-image-gen >= v2.10.0: /dev/disk/by-slot/system);
+    # lsblk resolves it to the partition's parent disk (mmcblk0).
+    src=$(findmnt -no SOURCE / 2>/dev/null)
+    disk=$(lsblk -no pkname "$src" 2>/dev/null | head -n1)
+    [[ -n $disk ]] && name=$(cat "/sys/block/$disk/device/name" 2>/dev/null)
+    use=$(df -h --output=pcent,size / 2>/dev/null | awk 'NR==2 {print $1 " of " $2 " used"}')
+    pct=${use%%%*}
+    findmnt -no OPTIONS / 2>/dev/null | tr ',' '\n' | grep -qx ro && ro=1
+    if [[ -n $ro ]]; then printf 'PROBLEM: read-only, likely worn out; replace the card'; return; fi
+    if [[ $pct =~ ^[0-9]+$ ]] && (( pct >= 90 )); then printf 'PROBLEM: nearly full, '
+    else printf 'OK, '; fi
+    printf '%s%s' "${use:-size unknown}" "${name:+ (card $name)}"
+}
+
+st_temp() {
+    local t c d
+    t=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) || { printf 'unknown'; return; }
+    [[ $t =~ ^[0-9]+$ ]] || { printf 'unknown'; return; }
+    c=$(( t / 1000 )); d=$(( (t % 1000) / 100 ))
+    if (( c >= 80 )); then printf 'PROBLEM: too hot, %d.%d °C; check the fan and air flow' "$c" "$d"
+    elif (( c >= 70 )); then printf 'WARM but safe, %d.%d °C; keep the air flow clear' "$c" "$d"
+    else printf 'OK, %d.%d °C' "$c" "$d"; fi
+}
+
+st_health() {
+    local l ts res when
+    l=$(cat "$HEALTH_LOG.1" "$HEALTH_LOG" 2>/dev/null | grep 'DNS health check completed' | tail -n1)
+    if [[ -n $l ]]; then
+        ts=${l:1:16}
+        if [[ $l == *'no failures'* ]]; then printf 'OK, %s, no failures' "$ts"
+        else printf 'PROBLEM: %s at %s; see Checks' "${l##*completed with }" "$ts"; fi
+        return
+    fi
+    when=$(systemctl show -p ExecMainExitTimestamp --value dns-health-check.service 2>/dev/null)
+    res=$(systemctl show -p Result --value dns-health-check.service 2>/dev/null)
+    if [[ -z $when || $when == n/a ]]; then printf 'not run yet (runs 2 minutes after boot, then daily)'
+    elif [[ $res == success ]]; then printf 'OK, %s' "$(when_fmt "$when")"
+    else printf 'PROBLEM: %s at %s; see Checks' "${res:-unknown}" "$(when_fmt "$when")"; fi
+}
+
+st_reboot() {
+    local next
+    if [[ $(svc_load ke-scheduled-reboot.timer) != loaded ]]; then
+        printf 'none (to set one: Maintenance menu)'; return
+    fi
+    if [[ $(systemctl is-active ke-scheduled-reboot.timer 2>/dev/null) != active ]]; then
+        printf 'switched off (to change: Maintenance menu)'; return
+    fi
+    next=$(systemctl show -p NextElapseUSecRealtime --value ke-scheduled-reboot.timer 2>/dev/null)
+    if [[ -n $next && $next != n/a ]]; then printf 'next %s' "$(when_fmt "$next")"; else printf 'unknown'; fi
+}
+
+st_cert() {
+    local end="" s days ip
+    command -v openssl >/dev/null 2>&1 || { printf 'unknown (openssl missing)'; return; }
+    # The box's own LAN address first: Pi-hole's admin ACL (webserver.acl) may refuse
+    # loopback, which ends the handshake before the certificate (as verify-certs.sh does).
+    for ip in $(hostname -I 2>/dev/null | awk '{print $1}') 127.0.0.1; do
+        end=$(timeout 5 openssl s_client -connect "$ip:443" </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null)
+        [[ -n $end ]] && break
+    done
+    end=${end#notAfter=}
+    if [[ -z $end ]]; then
+        if [[ $(svc_load pihole-FTL.service) == loaded ]]; then printf 'PROBLEM: the admin page did not answer on port 443'
+        else printf 'not installed yet'; fi
+        return
+    fi
+    s=$(date -d "$end" +%s 2>/dev/null) || { printf 'unknown expiry date'; return; }
+    days=$(( (s - $(date +%s)) / 86400 ))
+    if (( days < 1 )); then printf 'PROBLEM: ends %s, not renewed; see Checks' "$(date -d "$end" +%Y-%m-%d)"
+    else printf 'OK, valid until %s (%d days)' "$(date -d "$end" +%Y-%m-%d)" "$days"; fi
+}
+
+st_image() {
+    local c d
+    [[ -r $INFO ]] || { printf 'unknown'; return; }
+    c=$(sed -n 's/^IMAGE_COMMIT=//p' "$INFO"); d=$(sed -n 's/^BUILD_DATE=//p' "$INFO")
+    printf 'ke-net-screen %s, built %s' "${c:-unknown}" "${d:-unknown}"
+}
+
+row() { printf '  %-18s %s\n' "$1" "$2"; }
+
+status_text() {
+    printf 'Status of %s at %s\n\n' "$(hostname)" "$(date '+%Y-%m-%d %H:%M')"
+    row "Image"             "$(st_image)"
+    row "Pi-hole (DNS)"     "$(st_service pihole-FTL.service 53 'not installed yet (first boot installs it)')"
+    row "Unbound (look-ups)" "$(st_service unbound.service 5335)"
+    row "DoT (for phones)"  "$(st_dot)"
+    row "DHCP (addresses)"  "$(st_dhcp)"
+    row "Up for"            "$(uptime -p 2>/dev/null | sed 's/^up //')"
+    row "SD card"           "$(st_card)"
+    row "Temperature"       "$(st_temp)"
+    row "Last health check" "$(st_health)"
+    row "Scheduled reboot"  "$(st_reboot)"
+    row "Admin certificate" "$(st_cert)"
+    printf '\nOK means working. off means not used on this box, which is fine.\n'
+    printf 'PROBLEM means it needs a look; see the guide, "If something is wrong".\n'
+}
+
+# ------------------------------------------------------------------ check and list
+check_map() {
+    local rc=0 i acc cmd tool f
+    local -A listed=() allow=()
+    for f in "${ALLOW_MISSING[@]}"; do allow[$f]=1; done
+    (( ${#E_CMD[@]} )) || { echo "FAIL: the map lists nothing ($MAP)"; return 1; }
+    for i in "${!E_CMD[@]}"; do
+        acc=${E_ACCESS[i]}; cmd=${E_CMD[i]}; tool=${cmd%% *}
+        case $acc in read|sudo|asks|doc|omit) ;; *) echo "FAIL: '$cmd': unknown access '$acc'"; rc=1; continue ;; esac
+        if [[ -z $cmd || -z ${E_DESC[i]} || -z ${E_GROUP[i]} ]]; then
+            echo "FAIL: a map line lacks its group, command or description"; rc=1; continue
+        fi
+        if [[ $acc == doc ]]; then
+            [[ $tool == /* && -r $tool ]] || { echo "FAIL: document missing or not an absolute path: $tool"; rc=1; }
+            [[ ${tool%/*} == "$BIN" ]] && listed[${tool##*/}]=1
+        else
+            listed[$tool]=1
+        fi
+        [[ $acc == omit ]] && continue
+        (( ${#E_DESC[i]} <= 60 )) || { echo "FAIL: description over 60 characters: ${E_DESC[i]}"; rc=1; }
+        [[ $acc == doc || -x $BIN/$tool ]] && continue
+        if [[ -n ${allow[$tool]:-} ]]; then
+            [[ ${allow[$tool]} == noted ]] || echo "note: $tool is not installed yet (allowed)"
+            allow[$tool]=noted
+        else echo "FAIL: listed but not in $BIN: $tool"; rc=1; fi
+    done
+    for f in "$BIN"/*; do
+        [[ -f $f ]] || continue
+        [[ -n ${listed[${f##*/}]:-} ]] || { echo "FAIL: in $BIN but not in the map: ${f##*/}"; rc=1; }
+    done
+    (( rc == 0 )) && echo "ke-menu map OK: ${#E_CMD[@]} lines, ${#GROUP_ORDER[@]} groups, every file in $BIN listed"
+    return "$rc"
+}
+
+list_menu() {
+    local g i
+    for g in "${GROUP_ORDER[@]}"; do
+        printf '%s\n' "$g"
+        for i in "${!E_CMD[@]}"; do
+            [[ ${E_GROUP[i]} == "$g" && ${E_ACCESS[i]} != omit ]] || continue
+            printf '  %-50s %s%s\n' "$(label "$i")" "${E_CMD[i]}" "$(available "$i" || printf '  (not installed yet)')"
+        done
+    done
+}
+
+# ------------------------------------------------------------------ screens
+term_size() {   # prints "rows cols"
+    local s; s=$(stty size 2>/dev/null) || s=""
+    [[ $s =~ ^[0-9]+\ [0-9]+$ ]] || s="24 80"
+    printf '%s\n' "$s"
+}
+
+pause() { printf '\n'; read -r -p 'Press Enter to go back to the menu. ' _ || true; }
+
+# page <what q does>: standard input, one screen at a time, with the keys on screen. less
+# where installed; else more (the image's pager), whose -d prompt names Space and q; else
+# plain output. Long output matters: the Pi's own console has no scrollback.
+page() {
+    if command -v less >/dev/null 2>&1; then
+        less -FRX -Ps"Space\: next page   b\: back   q\: $1"
+    elif command -v more >/dev/null 2>&1; then
+        more -d
+    else
+        cat
+    fi
+}
+
+# choose <title> <back word> <item>...: sets CHOICE to 1..n, or 0 for back/quit.
+# Typing a number does nothing in a whiptail menu, so its title names the keys instead.
+choose() {
+    local title=$1 back=$2; shift 2
+    local -a items=("$@") args=()
+    local i ans rows cols h w lh esc
+    if [[ $UI == whiptail ]]; then
+        if [[ $back == Quit ]]; then esc='Esc quits.'; else esc='Esc goes back.'; fi
+        for i in "${!items[@]}"; do args+=("$((i + 1))" "${items[i]}"); done
+        read -r rows cols < <(term_size)
+        h=$(( ${#items[@]} + 8 )); (( h > rows - 1 )) && h=$(( rows - 1 ))
+        w=$(( cols - 4 )); (( w > 78 )) && w=78
+        lh=$(( h - 8 )); (( lh < 1 )) && lh=1
+        ans=$(whiptail --title "ke-menu" --ok-button "Open" --cancel-button "$back" \
+            --menu "${title/@KEYS@/Arrow keys, then Enter. $esc}" "$h" "$w" "$lh" "${args[@]}" \
+            3>&1 1>&2 2>&3) || { CHOICE=0; return; }
+        CHOICE=$ans; return
+    fi
+    title=${title/ @KEYS@/}
+    while :; do
+        printf '\n%s\n\n' "$title"
+        for i in "${!items[@]}"; do printf '  %2d) %s\n' "$((i + 1))" "${items[i]}"; done
+        printf '   0) %s\n\n' "$back"
+        read -r -p 'Type a number and press Enter: ' ans || { printf '\n'; CHOICE=0; return; }
+        if [[ $ans =~ ^[0-9]+$ ]] && (( 10#$ans <= ${#items[@]} )); then CHOICE=$(( 10#$ans )); return; fi
+        printf 'Please type one of the numbers shown.\n'
+    done
+}
+
+# show_text_file <file> <title>. In whiptail, Enter does nothing in a scrolling text box
+# (only Tab then Enter, or Esc, closes it), so the title says so; a text that fits gets a
+# plain box, which Enter closes.
+show_text_file() {
+    local rows cols n
+    if [[ $UI == whiptail ]]; then
+        read -r rows cols < <(term_size)
+        n=$(wc -l < "$1")
+        if (( n <= rows - 7 )); then
+            whiptail --title "$2 (Enter goes back)" --textbox "$1" $(( rows - 1 )) $(( cols > 82 ? 80 : cols - 2 ))
+        else
+            whiptail --title "$2 (arrow keys scroll, Esc goes back)" --scrolltext \
+                --textbox "$1" $(( rows - 1 )) $(( cols > 82 ? 80 : cols - 2 ))
+        fi
+    else
+        printf '\n'
+        page "close the guide" < "$1"
+        pause
+    fi
+}
+
+show_status() {
+    TMP=$(mktemp) || return
+    printf 'Checking ...\n'
+    status_text > "$TMP"
+    if [[ $UI == whiptail ]]; then show_text_file "$TMP" "Status"; else printf '\n'; cat "$TMP"; pause; fi
+    rm -f "$TMP"; TMP=""
+}
+
+confirm() {     # confirm <entry index> <command as shown>: 0 = run it
+    local i=$1 shown=$2 why title ans
+    if [[ ${E_ACCESS[i]} == sudo ]]; then
+        title='Run as administrator?'; why='It runs as administrator and may ask for your password.'
+    else
+        title='Run it now?'; why='It runs as you; the tool may ask for your password (sudo).'
+    fi
+    if [[ $UI == whiptail ]]; then
+        whiptail --title "$title" --defaultno --yes-button "Run" --no-button "Back" \
+            --yesno "${E_DESC[i]}\n\nThis runs:  $shown\n\n$why\n\nRun it now? Back is selected, so Enter alone goes back." 15 76
+        return
+    fi
+    printf '\n%s\n\nThis runs:  %s\n%s\n\n' "${E_DESC[i]}" "$shown" "$why"
+    read -r -p 'Run it now? Type y and press Enter for yes, or just Enter for no: ' ans || return 1
+    [[ $ans == [yY] || $ans == [yY][eE][sS] ]]
+}
+
+run_entry() {   # run_entry <entry index>
+    local i=$1 acc=${E_ACCESS[$1]} shown rc
+    local -a argv
+    if [[ $acc == doc ]]; then show_text_file "${E_CMD[i]}" "${E_DESC[i]}"; return; fi
+    shown=${E_CMD[i]}; [[ $acc == sudo ]] && shown="sudo $shown"
+    if [[ $acc == sudo || $acc == asks ]]; then confirm "$i" "$shown" || return 0; fi
+    read -r -a argv <<<"${E_CMD[i]}"
+    argv[0]=$BIN/${argv[0]}
+    printf '\n== %s ==\nRunning: %s\n\n' "${E_DESC[i]}" "$shown"
+    if [[ $acc == sudo ]]; then sudo -- "${argv[@]}"; rc=$?
+    elif [[ $acc == asks ]]; then "${argv[@]}"; rc=$?
+    else "${argv[@]}" 2>&1 | page "back to the menu"; rc=${PIPESTATUS[0]}   # read: look only, never prompts
+    fi
+    if (( rc == 0 )); then printf '\nFinished: OK.\n'
+    elif (( rc == 141 )); then printf '\nStopped: you closed the output before the end.\n'
+    else printf '\nFinished: NOT OK (exit status %d). The lines above say why.\n' "$rc"; fi
+    pause
+}
+
+group_menu() {  # group_menu <group>
+    local g=$1 i note
+    local -a idx items
+    while :; do
+        idx=(); items=(); note=""
+        for i in "${!E_CMD[@]}"; do
+            [[ ${E_GROUP[i]} == "$g" && ${E_ACCESS[i]} != omit ]] || continue
+            available "$i" || continue
+            idx+=("$i"); items+=("$(label "$i")")
+            [[ ${E_ACCESS[i]} == sudo || ${E_ACCESS[i]} == asks ]] && note=1
+        done
+        (( ${#idx[@]} )) || { printf '\nNothing in %s is installed yet.\n' "$g"; pause; return; }
+        if [[ -z $note ]]; then choose "$g. @KEYS@" "Back" "${items[@]}"
+        elif [[ $UI == whiptail ]]; then choose "$g. @KEYS@ [sudo] asks first." "Back" "${items[@]}"
+        else choose "$g. [sudo] = runs as administrator, asks first." "Back" "${items[@]}"; fi
+        (( CHOICE == 0 )) && return
+        run_entry "${idx[CHOICE - 1]}"
+    done
+}
+
+main_menu() {
+    local -a items=("Status: is everything working?" "${GROUP_ORDER[@]}")
+    while :; do
+        choose "ke-net-screen on $(hostname). @KEYS@" "Quit" "${items[@]}"
+        case $CHOICE in
+            0) return ;;
+            1) show_status ;;
+            *) group_menu "${GROUP_ORDER[CHOICE - 2]}" ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------ main
+MODE=menu
+FORCE_PLAIN=0
+while (( $# )); do
+    case $1 in
+        --status) MODE=status ;;
+        --list)   MODE=list ;;
+        --check)  MODE=check ;;
+        --allow-missing) shift; ALLOW_MISSING+=("${1:?--allow-missing needs a tool name}") ;;
+        --plain)  FORCE_PLAIN=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "ke-menu: unknown option $1 (see ke-menu --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+load_map || exit 1
+case $MODE in
+    status) status_text; exit 0 ;;
+    list)   list_menu; exit 0 ;;
+    check)  check_map; exit ;;
+esac
+
+[[ -t 0 && -t 1 ]] || { echo "ke-menu: needs a terminal (try ke-menu --status)" >&2; exit 2; }
+(( FORCE_PLAIN == 0 )) && command -v whiptail >/dev/null 2>&1 && UI=whiptail
+main_menu

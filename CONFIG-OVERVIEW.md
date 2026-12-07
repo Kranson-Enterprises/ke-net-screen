@@ -406,7 +406,25 @@ the client's LLMNR fallback. On the appliance `~/scripts/wpad-block.sh` shows th
 `sudo wpad-block.sh --on|--off` toggles the entry; every change is preceded by a backup of the
 domain lists in `~/pihole-backups/`, and `--restore` puts a backup back.
 
+### Exact Allow Entries
+
+`PIHOLE_EXACT_ALLOW` in `.env` (semicolon-separated domains, empty by default) follows the same
+path as `ke.pihole_exact_allow` → `IGconf_ke_pihole_exact_allow`. `ke-piholecfg` stages one domain
+per line in `/usr/local/src/pihole/exact_allow.txt` (the build stops if an entry contains anything
+but letters, digits, `-`, `_` and `.`), and `import_exact_allow.py` adds each as an exact allow
+entry on first boot, after the adlists and before the first gravity run. An exact allow entry
+overrides every blocklist and regex deny for that one name, which is the fix when an adlist starts
+listing a domain the household needs (on 2026-12-06 a DoH-server list began listing `github.com`):
+the list keeps blocking everything else. Entries added later in the admin UI are not affected.
+
 ### Other Build Toggles
+
+`KE_HOME_GUIDE` (y/n, default **y**, the one toggle that defaults on) installs the home
+guide from `layer/ke-30-guide.yaml`: `home/guide/render-home-guide.sh` renders
+`/usr/local/share/ke-net-screen/ke-net-screen-home-README.txt` (linked as
+`~/ke-net-screen-home-README.txt`) and `image-info` from this build's values, and the layer
+installs `ke-menu`, its groups map and `/etc/update-motd.d/95-ke-net-screen`. The build fails
+if a placeholder stays unrendered. n installs none of them.
 
 `UNBOUND_EXTRA_HARDENING` (y/n, default n) adds `-D_FORTIFY_SOURCE=3` and
 `-fstack-clash-protection` to the Unbound source build after a toolchain probe; the build

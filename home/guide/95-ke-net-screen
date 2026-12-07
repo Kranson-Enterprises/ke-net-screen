@@ -1,0 +1,5 @@
+#!/bin/sh
+# Login hint from the ke-guide layer (KE_HOME_GUIDE=y), run by pam_motd through
+# /etc/update-motd.d. One line, naming a command, not a path: the README link exists only in
+# the first user's home. The menu never opens by itself.
+echo "Type ke-menu for status, tools and this box's guide."

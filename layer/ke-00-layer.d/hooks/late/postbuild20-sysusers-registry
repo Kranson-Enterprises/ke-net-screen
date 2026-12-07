@@ -1,0 +1,54 @@
+#!/bin/bash
+# postbuild20-sysusers-registry (ke-00-layer, late postbuild hook): keep the first boot's
+# systemd-sysusers run quiet.
+#
+# rpi-image-gen >= v2.10.0 (its account-registry layer, required by systemd-min) writes every
+# system account with its IDs to /usr/lib/sysusers.d/00-account-registry.conf. That file sorts
+# first, and sysusers warns about each later line for the same account that is not identical,
+# such as a package line that leaves the ID to sysusers or has its own description: 30
+# "Conflict with earlier configuration" warnings on a new card's first boot. This hook runs
+# after the registry's own (postbuild10-map) and drops the registry's u and g lines for the
+# accounts another sysusers.d file in the image declares; those packages' own lines cover them,
+# as before v2.10.0. The registry still pins every account no package declares, and its full
+# map in the target and deploy directories is unchanged.
+#
+# Usage (rpi-image-gen runs it): postbuild20-sysusers-registry ROOTFS
+# scripts/validate-deploy-artifacts.sh checks the result: `systemd-sysusers --dry-run` in the
+# image reports no conflicts.
+set -euo pipefail
+
+fs=${1:?usage: postbuild20-sysusers-registry ROOTFS}
+reg=$fs/usr/lib/sysusers.d/00-account-registry.conf
+if [[ ! -f $reg ]]; then
+    echo "ke-00: no 00-account-registry.conf in the image; nothing to do"
+    exit 0
+fi
+
+# The other sysusers.d files sysusers reads: a file in /etc/sysusers.d replaces the
+# /usr/lib/sysusers.d file of the same name, and one linked to /dev/null is not read.
+declare -A byname=()
+for f in "$fs"/usr/lib/sysusers.d/*.conf "$fs"/etc/sysusers.d/*.conf; do
+    [[ -e $f || -L $f ]] && byname[${f##*/}]=$f
+done
+unset 'byname[00-account-registry.conf]'
+others=()
+for f in "${byname[@]}"; do
+    [[ -f $f ]] && others+=("$f")
+done
+if (( ${#others[@]} == 0 )); then
+    echo "ke-00: no other sysusers.d files; 00-account-registry.conf left as is"
+    exit 0
+fi
+
+# The u (also u!) and g names the other files declare, then the registry without the lines
+# for those names. m (membership) lines are kept.
+decl=$(mktemp); tmp=$(mktemp)
+trap 'rm -f "$decl" "$tmp"' EXIT
+awk '$1 == "u" || $1 == "u!" || $1 == "g" { print substr($1, 1, 1), $2 }' "${others[@]}" > "$decl"
+awk 'FILENAME == ARGV[1] { declared[$1 " " $2] = 1; next }
+     FNR == 1 && /^#/ { print; print "# ke-net-screen (ke-00-layer): accounts another sysusers.d file declares are left to that file."; next }
+     ($1 == "u" || $1 == "g") && (($1 " " $2) in declared) { next }
+     { print }' "$decl" "$reg" > "$tmp"
+before=$(grep -cE '^[ug] ' "$reg" || true); after=$(grep -cE '^[ug] ' "$tmp" || true)
+cat "$tmp" > "$reg"   # keeps the registry file's owner and mode
+echo "ke-00: 00-account-registry.conf: dropped $((before - after)) of $before u/g lines (accounts packages also declare)"

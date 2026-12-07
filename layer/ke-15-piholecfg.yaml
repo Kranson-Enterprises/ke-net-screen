@@ -36,6 +36,18 @@ mmdebstrap:
         printf '%s\n' "${IGconf_ke_pihole_regex_deny}" | tr ';' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' > "$1/usr/local/src/pihole/regex_deny.txt" || true
         echo "ke-piholecfg: staged $(grep -c . "$1/usr/local/src/pihole/regex_deny.txt") regex deny pattern(s) for first boot"
       fi
+      # Exact allow entries for first boot: IGconf_ke_pihole_exact_allow (PIHOLE_EXACT_ALLOW in
+      # .env, semicolon-separated, empty by default) -> one domain per line for the importer.
+      # A character the DNS cannot carry fails the build here rather than being skipped on the device.
+      : > "$1/usr/local/src/pihole/exact_allow.txt"
+      if [ -n "${IGconf_ke_pihole_exact_allow:-}" ]; then
+        printf '%s\n' "${IGconf_ke_pihole_exact_allow}" | tr ';' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' > "$1/usr/local/src/pihole/exact_allow.txt" || true
+        if grep -qvE '^[A-Za-z0-9_.-]+$' "$1/usr/local/src/pihole/exact_allow.txt"; then
+          echo "ERROR: ke-piholecfg: PIHOLE_EXACT_ALLOW holds an entry that is not a plain domain name (letters, digits, '-', '_', '.')" >&2
+          exit 1
+        fi
+        echo "ke-piholecfg: staged $(grep -c . "$1/usr/local/src/pihole/exact_allow.txt") exact allow domain(s) for first boot"
+      fi
 
       DNS2=${IGconf_network_dns2:?IGconf_network_dns2 is required}
 
@@ -103,6 +115,7 @@ mmdebstrap:
       fi
       python3 /usr/local/src/pihole/import_adlists.py || true
       python3 /usr/local/src/pihole/import_regex_deny.py || true
+      python3 /usr/local/src/pihole/import_exact_allow.py || true
       pihole restartdns reload-lists || true
       pihole -g || true
       # networkflush removed: on a fresh install the network table is empty,
@@ -233,6 +246,8 @@ mmdebstrap:
       chmod +x "$1/usr/local/src/pihole/import_adlists.py"
       cp -a "$REPO_ROOT/home/scripts/pihole/import_regex_deny.py" "$1/usr/local/src/pihole/" 2>/dev/null || true
       chmod +x "$1/usr/local/src/pihole/import_regex_deny.py"
+      cp -a "$REPO_ROOT/home/scripts/pihole/import_exact_allow.py" "$1/usr/local/src/pihole/" 2>/dev/null || true
+      chmod +x "$1/usr/local/src/pihole/import_exact_allow.py"
       # Exporter beside the importer, plus the hand-run twins in ~/scripts: export-adlist.sh writes
       # timestamped CSVs to ~/pihole-adlist-backups and diffs them, import-adlist.sh adds missing
       # lists from such a CSV. The first-boot import above is unchanged.
@@ -443,16 +458,28 @@ mmdebstrap:
       # PathChanged without changing content, and each needless restart drops every
       # live DoT session. Any probe or parse failure falls through to try-restart
       # (a no-op while stunnel@dot is inactive).
+      # At boot FTL's start fires the path unit while stunnel is still starting, so an
+      # empty probe is retried (3 tries, 2 s apart) before deciding. "tls.pem changed"
+      # is logged only for a real change; "no answer on :853" when no probe answered.
       set -u
       PEM=/etc/pihole/tls.pem
       file_fp=$(openssl x509 -in "$PEM" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
-      served_fp=$(echo | timeout 8 openssl s_client -connect 127.0.0.1:853 2>/dev/null \
-          | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+      served_fp=
+      for try in 1 2 3; do
+          served_fp=$(echo | timeout 8 openssl s_client -connect 127.0.0.1:853 2>/dev/null \
+              | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+          [[ -n "$served_fp" || $try -eq 3 ]] && break
+          sleep 2
+      done
       if [[ -n "$file_fp" && -n "$served_fp" && "$file_fp" == "$served_fp" ]]; then
           echo "tls.pem event, fingerprint unchanged — stunnel restart skipped"
           exit 0
       fi
-      echo "tls.pem changed (file=${file_fp:-unreadable} served=${served_fp:-no-probe}) — restarting stunnel@dot"
+      if [[ -z "$served_fp" ]]; then
+          echo "tls.pem event, no answer on :853 after 3 tries (file=${file_fp:-unreadable}) — restarting stunnel@dot"
+      else
+          echo "tls.pem changed (file=${file_fp:-unreadable} served=$served_fp) — restarting stunnel@dot"
+      fi
       exec /usr/bin/systemctl try-restart stunnel@dot.service
       EOGRD
         chmod 0755 "$1/usr/local/sbin/stunnel-cert-guard.sh"

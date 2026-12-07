@@ -74,6 +74,14 @@ sec "A. Build integrity"
 ok "Pi-hole installer present (basic-install.sh)" test -s "$ROOT/usr/local/src/pihole-installer/basic-install.sh"
 ok "first-boot runner present and executable" test -x "$ROOT/usr/local/sbin/run-pihole-firstboot.sh"
 ok "first-boot service enabled" test -L "$ROOT/etc/systemd/system/multi-user.target.wants/run-pihole-firstboot.service"
+# PIHOLE_EXACT_ALLOW: importer shipped and called at first boot; the staged list (empty by
+# default) holds only plain domain names, as the layer hook enforces.
+ok "exact-allow importer present and executable" test -x "$ROOT/usr/local/src/pihole/import_exact_allow.py"
+ok "first boot runs the exact-allow importer" has usr/local/sbin/run-pihole-firstboot.sh 'import_exact_allow\.py'
+XA="$ROOT/usr/local/src/pihole/exact_allow.txt"
+if [[ ! -f "$XA" ]]; then fail "exact-allow staging file missing (usr/local/src/pihole/exact_allow.txt)"
+elif grep -qvE '^[A-Za-z0-9_.-]+$' "$XA"; then fail "exact-allow staging file holds a line that is not a plain domain name"
+else pass "exact-allow staging file: $(grep -c . "$XA") domain(s) for first boot"; fi
 for b in unbound unbound-anchor unbound-checkconf unbound-control unbound-host; do
     ok "source-built $b installed" test -x "$ROOT/usr/sbin/$b"
 done
@@ -452,6 +460,12 @@ if [[ -r "$ENVF" ]]; then
         (( LEAK == 0 )) && pass "admin password is not in any world-readable file (${#HITS[@]} restricted file(s) hold it for first boot)" || fail "$LEAK world-readable file(s) contain the admin password"
     else warn "could not read PIHOLE_PASSWORD from .env.production — plaintext-password scan skipped"; fi
     unset PW
+    # The staged exact-allow list must be the private build source's PIHOLE_EXACT_ALLOW.
+    XWANT=$(grep -m1 -E '^PIHOLE_EXACT_ALLOW=' "$ENVF" | sed -E "s/^PIHOLE_EXACT_ALLOW=//; s/^['\"]//; s/['\"]$//" \
+        | tr ';' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true)
+    XHAVE=$(grep -v '^$' "$ROOT/usr/local/src/pihole/exact_allow.txt" 2>/dev/null || true)
+    if [[ "$XWANT" == "$XHAVE" ]]; then pass "image stages the private PIHOLE_EXACT_ALLOW list ($(grep -c . <<<"$XHAVE") domain(s))"
+    else fail "image exact-allow list differs from .env.production PIHOLE_EXACT_ALLOW"; fi
 fi
 ENVIN=$(find "$ROOT" -xdev \( -name '.env' -o -name '.env.production' -o -name '.env.*' \) -type f 2>/dev/null | grep -vE '/(node_modules|python3?[^/]*)/' | sed "s|$ROOT||" | tr '\n' ' ')
 [[ -z "$ENVIN" ]] && pass "no .env file copied into the image" || fail ".env file(s) in the image: $ENVIN"
@@ -461,6 +475,77 @@ if grep -rqsF -- "$REPO" "$ROOT/etc" "$ROOT/usr/local" 2>/dev/null; then warn "b
 HIST=$(find "$ROOT/root" "$ROOT/home" -maxdepth 2 \( -name '.bash_history' -o -name '.viminfo' -o -name '.lesshst' -o -name '.python_history' \) -size +0 2>/dev/null | wc -l)
 (( HIST == 0 )) && pass "no shell/editor history files in the image" || warn "$HIST history file(s) in the image"
 has etc/hostname '^ke-' && pass "hostname set ($(cat "$ROOT/etc/hostname"))" || warn "hostname is '$(cat "$ROOT/etc/hostname" 2>/dev/null)'"
+# First boot runs systemd-sysusers. rpi-image-gen >= v2.10.0's 00-account-registry.conf repeats
+# accounts packages declare, and every non-identical repeat logs a warning; the ke-00 late hook
+# postbuild20-sysusers-registry drops those lines.
+if [[ -x "$ROOT/usr/bin/systemd-sysusers" ]]; then
+    SUC=$(inroot systemd-sysusers --dry-run 2>&1 | grep -c 'Conflict with earlier configuration')
+    (( SUC == 0 )) && pass "systemd-sysusers: no conflicting sysusers.d lines (first boot logs none)" \
+        || fail "systemd-sysusers: $SUC conflicting sysusers.d line(s); see layer/ke-00-layer.d/hooks/late/postbuild20-sysusers-registry"
+fi
+# Orphaned packages would be removed by unattended-upgrades on a new card's first day; the
+# ke-00 late hook customize90-purge-orphans purges them at build.
+ORPH=$(inroot apt-get -s autoremove 2>/dev/null | awk '$1 == "Remv" || $1 == "Purg" { printf "%s ", $2 }')
+[[ -z "$ORPH" ]] && pass "apt-get -s autoremove removes nothing (no orphaned packages)" \
+    || fail "orphaned packages in the image: $ORPH(see layer/ke-00-layer.d/hooks/late/customize90-purge-orphans)"
+# udevd logs a warning at every boot for each broken rule line (the ke-03 hook masks the
+# packaged 90-alsa-restore.rules for that reason).
+UDV=$(inroot udevadm verify --resolve-names=never 2>&1); UDRC=$?
+if (( UDRC == 0 )); then pass "udevadm verify: every udev rules file is clean ($(grep -oE '[0-9]+ udev rules files' <<<"$UDV"))"
+else fail "udevadm verify: broken udev rules (each line is a boot-time udevd warning)"; grep -E 'rules:[0-9]+ ' <<<"$UDV" | sed "s|$ROOT||; s/^/      /" | head -8; fi
+
+# ------------------------------------------------------------------ I. home guide
+# KE_HOME_GUIDE (default y; ke-guide layer): all of the guide or none of it. The README is
+# rendered from build values, so it is checked for leftovers and for household data: the
+# only IPv4 address it may name is the box's own, and no DHCP reservation name may appear
+# (names are counted, never printed).
+sec "I. Home guide (KE_HOME_GUIDE)"
+GS=usr/local/share/ke-net-screen
+GUIDE_FILES=(usr/local/bin/ke-menu "$GS/ke-menu-groups.map" "$GS/ke-net-screen-home-README.txt" "$GS/image-info" etc/update-motd.d/95-ke-net-screen)
+NPRES=0; for g in "${GUIDE_FILES[@]}"; do [[ -e "$ROOT/$g" ]] && NPRES=$((NPRES+1)); done
+HGWANT=""
+[[ -r "$REPO/.env.production" ]] && HGWANT=$(grep -m1 -E '^KE_HOME_GUIDE=' "$REPO/.env.production" | sed -E "s/^KE_HOME_GUIDE=//; s/^['\"]//; s/['\"]$//")
+if (( NPRES == 0 )); then
+    HLINK=$(find "$ROOT/home" -maxdepth 2 -name ke-net-screen-home-README.txt 2>/dev/null | head -1)
+    [[ -z "$HLINK" ]] && pass "home guide not installed (KE_HOME_GUIDE=n): no file of it in the image" || fail "home guide off but ${HLINK#$ROOT} exists"
+    [[ -r "$REPO/.env.production" && "${HGWANT:-y}" == y ]] && fail ".env.production wants the home guide (KE_HOME_GUIDE=${HGWANT:-y, the default}) but the image has none"
+elif (( NPRES < ${#GUIDE_FILES[@]} )); then
+    fail "home guide incomplete: $NPRES of ${#GUIDE_FILES[@]} files present"
+else
+    [[ -r "$REPO/.env.production" && "${HGWANT:-y}" == n ]] && fail ".env.production sets KE_HOME_GUIDE=n but the image has the home guide"
+    [[ "$(stat -c '%a %U' "$ROOT/usr/local/bin/ke-menu")" == "755 root" ]] && pass "ke-menu installed 0755 root" || fail "ke-menu mode/owner is $(stat -c '%a %U' "$ROOT/usr/local/bin/ke-menu")"
+    ok "ke-menu parses (bash -n)" bash -n "$ROOT/usr/local/bin/ke-menu"
+    KMC=$(inroot /usr/local/bin/ke-menu --check --allow-missing pihole 2>&1); KMRC=$?
+    if (( KMRC == 0 )); then pass "ke-menu --check: map matches /usr/local/bin ($(tail -n1 <<<"$KMC"))"
+    else fail "ke-menu --check failed"; sed 's/^/      /' <<<"$KMC"; fi
+    KMS=$(inroot env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/local/bin/ke-menu --status 2>&1); KMSRC=$?
+    (( KMSRC == 0 )) && grep -q 'OK means working' <<<"$KMS" && pass "ke-menu --status runs in the image" || fail "ke-menu --status failed in the image (rc $KMSRC)"
+    RD="$ROOT/$GS/ke-net-screen-home-README.txt"
+    [[ "$(stat -c '%a %U' "$RD")" == "644 root" ]] && pass "home README installed 0644 root" || fail "home README mode/owner is $(stat -c '%a %U' "$RD")"
+    if grep -q '@@' "$RD"; then fail "home README has unrendered placeholders: $(grep -o '@@[A-Za-z0-9_]*@@' "$RD" | sort -u | tr '\n' ' ')"; else pass "home README fully rendered (no @@ placeholders)"; fi
+    awk 'length > 74 { bad = 1 } END { exit !bad }' "$RD" && fail "home README has lines over 74 characters (the whiptail viewer width)" || pass "home README lines fit 74 columns"
+    IC=$(sed -n 's/^IMAGE_COMMIT=//p' "$ROOT/$GS/image-info"); BD=$(sed -n 's/^BUILD_DATE=//p' "$ROOT/$GS/image-info")
+    [[ -n "$IC" && "$IC" != unknown && -n "$BD" ]] && grep -qF "$IC" "$RD" && pass "image-info and README name the build: $IC, $BD" || fail "image-info lacks IMAGE_COMMIT/BUILD_DATE or the README does not name the commit"
+    # The hooks run while /etc/hostname still holds the build host's name; the guide must
+    # name the image's own (IGconf_device_hostname).
+    IHN=$(cat "$ROOT/etc/hostname" 2>/dev/null)
+    [[ -n "$IHN" ]] && grep -qE "^  Name, address +$IHN," "$RD" && pass "home README names the image's hostname ($IHN)" || fail "home README does not name the image's hostname ($IHN)"
+    [[ "$(hostname)" != "$IHN" ]] && grep -qwiF -- "$(hostname)" "$RD" && fail "home README names the build host" || pass "home README does not name the build host"
+    NIP=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$RD" | sort -u | wc -l)
+    (( NIP <= 1 )) && pass "home README names at most one IPv4 address (the box's own)" || fail "home README names $NIP different IPv4 addresses"
+    grep -qiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' "$RD" && fail "home README contains a MAC address" || pass "home README contains no MAC address"
+    if [[ -f "$REPO/private/pihole.toml" ]]; then
+        NHIT=0
+        while IFS= read -r n; do
+            (( ${#n} >= 3 )) && grep -qwiF -- "$n" "$RD" && NHIT=$((NHIT+1))
+        done < <(grep -oE '^\s*"[0-9A-Fa-f:]{17},[^,]*,[^,"]+' "$REPO/private/pihole.toml" | sed -E 's/.*,//')
+        (( NHIT == 0 )) && pass "home README names no DHCP reservation from the private toml" || fail "home README contains $NHIT DHCP reservation name(s) (not printed)"
+    fi
+    HLINK=$(find "$ROOT/home" -maxdepth 2 -name ke-net-screen-home-README.txt 2>/dev/null | head -1)
+    [[ -n "$HLINK" && "$(readlink "$HLINK")" == "/$GS/ke-net-screen-home-README.txt" ]] && pass "home link ${HLINK#$ROOT} points to the rendered README" || fail "no ~/ke-net-screen-home-README.txt link to /$GS"
+    [[ "$(stat -c '%a' "$ROOT/etc/update-motd.d/95-ke-net-screen")" == 755 ]] && [[ "$(inroot /bin/sh /etc/update-motd.d/95-ke-net-screen | wc -l)" == 1 ]] \
+        && pass "login hint prints exactly one line (update-motd.d/95-ke-net-screen)" || fail "login hint missing, not executable, or not one line"
+fi
 
 printf '\n===== rootfs hardening check: %d pass / %d warn / %d fail =====\n' "$P" "$W" "$F"
 (( F == 0 ))

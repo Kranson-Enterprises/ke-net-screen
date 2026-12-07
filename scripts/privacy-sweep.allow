@@ -1,0 +1,20 @@
+# scripts/privacy-sweep.sh allow-list: known PUBLIC placeholders and upstream examples only.
+# Format: <path glob> <extended regex>. A finding is dropped when its file matches the glob
+# and its line matches the regex. Keep each entry as narrow as the false positive it
+# answers; never list a real address or name here.
+
+# The router/gateway placeholder of the documentation and templates.
+README.md                     192\.168\.0\.1([^0-9]|$)
+.env.example                  ^NETWORK_GATEWAY=192\.168\.0\.1$
+CONFIG-OVERVIEW.md            Gateway: 192\.168\.0\.1$
+layer/ke-05-netcfg.yaml       ^[[:space:]]*# Gateway=192\.168\.0\.1$
+layer/ke-10-unbcfg.yaml       IGconf_network_gateway:-192\.168\.0\.1\}
+# The README's example DHCP range.
+README.md                     (Start|End) IP *: 192\.168\.0\.(2|254)$
+# The pihole.toml template: Pi-hole's own example comments, and the template's DHCP range.
+etc/pihole/pihole.toml        ^[[:space:]]*#
+etc/pihole/pihole.toml        ^[[:space:]]*(start|end|router) = "192\.168\.0\.(2|254|1)"
+# Placeholder reservations with made-up MACs.
+etc/pihole/hosts.txt          YOUR-NETWORK-HOSTNAME[0-9]
+# nip.io test names (they resolve to the address they spell).
+home/scripts/network/dns-battery.py   [0-9.]+\.nip\.io

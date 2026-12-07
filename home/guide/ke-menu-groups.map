@@ -1,0 +1,48 @@
+# ke-menu groups map (ke-guide layer, KE_HOME_GUIDE=y). Installed as
+# /usr/local/share/ke-net-screen/ke-menu-groups.map; ke-menu reads it at every start.
+#
+# One line per menu choice:   group | access | command | description
+#   group        menu group; groups appear in the order of their first line here
+#   access       read  runs as you and changes nothing
+#                sudo  ke-menu runs it with sudo, after showing the command and asking
+#                asks  runs as you; the tool asks for your password itself (ke-menu asks first)
+#                doc   shows a text file (command = the file's absolute path)
+#                omit  never offered; listed so `ke-menu --check` knows it was left out on purpose
+#   command      tool name in /usr/local/bin, with any arguments
+#   description  plain words, under 60 characters; the menu adds [sudo] for sudo and asks
+#
+# `ke-menu --check` fails when a listed tool is missing or a tool in /usr/local/bin is not
+# listed. Keep this file free of addresses and names from the private build sources.
+
+Checks      | read | verify-certs.sh             | Show the admin page and DoT certificates
+Checks      | sudo | verify-certs.sh             | Full certificate and key check
+Checks      | sudo | dns-health-check.sh         | Run the DNS health check now
+Checks      | read | unbound-test                | Ask Unbound directly, with two DNSSEC tests
+Checks      | read | eeprom-update.sh            | Bootloader firmware: installed and latest
+
+Reports     | read | power-report.sh             | Power and temperature report
+Reports     | read | net-snapshot.sh             | Network counters right now
+Reports     | asks | unbound-stats               | Unbound counters
+Reports     | read | unbound-journal             | Unbound's log, and its settings file on disk
+Reports     | asks | unbound-config              | Unbound's live settings, as it runs them
+Reports     | asks | unbound-cache               | List the names Unbound has cached
+
+Pi-hole     | read | pihole -v                   | Pi-hole versions
+Pi-hole     | sudo | pihole -g                   | Update the blocklists now
+Pi-hole     | read | wpad-block.sh               | Proxy auto-discovery (WPAD) block: on or off?
+Pi-hole     | sudo | wpad-block.sh --on          | Turn the WPAD block on
+Pi-hole     | sudo | wpad-block.sh --off         | Turn the WPAD block off
+Pi-hole     | sudo | export-adlist.sh            | Back up the list of blocklists
+Pi-hole     | read | export-adlist.sh --list     | Show the blocklist backups
+Pi-hole     | read | import-adlist.sh            | What the newest backup would add back
+
+Maintenance | sudo | schedule-reboot.sh          | Set or remove the scheduled reboot
+Maintenance | sudo | ke-maintenance.sh           | Monthly maintenance, now (about an hour)
+Maintenance | asks | collect-appliance-logs.sh localhost | Collect logs into ~/appliance-logs
+Maintenance | sudo | enable-cache-dump.sh        | Allow or stop cache dumps for Collect logs
+
+Guides      | doc  | /usr/local/share/ke-net-screen/ke-net-screen-home-README.txt | This box's guide
+Guides      | doc  | /usr/local/bin/unbound-readme.txt | Notes on the Unbound tools
+
+-           | omit | ke-menu                     | this menu
+-           | omit | unbound-reset               | deletes Pi-hole's query history; run it by hand only

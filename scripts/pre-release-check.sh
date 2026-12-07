@@ -6,24 +6,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "[check] repo root: $ROOT_DIR"
 cd "$ROOT_DIR"
 
-echo "[check] bash syntax: ke-net-screen.sh"
-bash -n ke-net-screen.sh
-
-echo "[check] bash syntax: dns-health-check.sh"
-bash -n home/scripts/monitoring/dns-health-check.sh
-
-echo "[check] bash syntax: net-snapshot.sh, power-report.sh, collect-appliance-logs.sh, eeprom-update.sh"
-bash -n home/scripts/monitoring/net-snapshot.sh
-bash -n home/scripts/monitoring/power-report.sh
-bash -n home/scripts/network/collect-appliance-logs.sh
-bash -n home/scripts/firmware/eeprom-update.sh
-bash -n home/scripts/maintenance/ke-maintenance.sh
-bash -n home/scripts/maintenance/schedule-reboot.sh
-bash -n home/scripts/maintenance/verify-certs.sh
-bash -n home/scripts/pihole/wpad-block.sh
-bash -n home/scripts/pihole/export-adlist.sh
-bash -n home/scripts/pihole/import-adlist.sh
-python3 -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' home/scripts/pihole/import_adlists.py home/scripts/pihole/import_regex_deny.py home/scripts/pihole/export_adlists.py home/scripts/network/dns-battery.py
+# Every tracked shell and Python script: bash -n / sh -n, ast.parse, and shellcheck -S error
+# (skipped with a note when shellcheck is not installed). The script says what each failure
+# means; new scripts are found by name or shebang, so there is no list to keep.
+scripts/syntax-check.sh
 
 # The ke-monitor layer installs these from the repository; a missing file fails the build late.
 echo "[check] monitoring units present"
@@ -135,6 +121,63 @@ test -f layer/ke-25-monitor.yaml
 grep -q "^# X-Env-Layer-Requires: .*ke-monitor" layer/ke-00-layer.yaml
 test -f home/scripts/network/collect-appliance-logs.sh
 
+# Home guide (KE_HOME_GUIDE, default y): layer wired in, toggle contract, scripts parse, every
+# tool the ke-menu map lists ships from this repository, and the README renders completely.
+# validate-deploy-artifacts.sh runs `ke-menu --check` against the built rootfs.
+echo "[check] home guide: ke-guide layer, KE_HOME_GUIDE contract, ke-menu map, README render"
+test -f layer/ke-30-guide.yaml
+grep -q "^# X-Env-Layer-Requires: .*ke-guide" layer/ke-00-layer.yaml
+grep -q '^KE_HOME_GUIDE=y$' .env.example
+grep -q 'home_guide: \$KE_HOME_GUIDE' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-home_guide:' layer/ke-00-layer.yaml
+grep -q 'IGconf_ke_home_guide' layer/ke-30-guide.yaml
+grep -q 'export KE_HOME_GUIDE="${KE_HOME_GUIDE:-y}"' ke-net-screen.sh
+test "$(sh home/guide/95-ke-net-screen | wc -l)" -eq 1
+grep -v '^[[:space:]]*#' home/guide/ke-menu-groups.map | awk -F'|' 'NF >= 4 {
+    gsub(/^[ \t]+|[ \t]+$/, "", $2); gsub(/^[ \t]+|[ \t]+$/, "", $3); split($3, w, " ")
+    print $2, w[1] }' | while read -r acc tool; do
+  name=${tool##*/}
+  case "$acc:$name" in
+    *:pihole|omit:ke-menu|doc:ke-net-screen-home-README.txt) continue ;;   # first boot / this layer
+  esac
+  if ! find home/scripts home/guide -name "$name" -type f | grep -q .; then
+    echo "[fail] ke-menu map lists $name, which no layer installs from home/"; exit 1
+  fi
+done
+GT=$(mktemp -d)
+mkdir -p "$GT/rootfs/usr/lib" "$GT/rootfs/etc/pihole" "$GT/out"
+printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n' > "$GT/rootfs/usr/lib/os-release"
+echo ke-localdns > "$GT/rootfs/etc/hostname"
+cp etc/pihole/pihole.toml "$GT/rootfs/etc/pihole/pihole.toml"
+IGconf_ke_dot_terminator=y IGconf_ke_dot_idle_timeout=30 IGconf_network_ipaddress=192.168.0.53 \
+  bash home/guide/render-home-guide.sh "$GT/rootfs" "$ROOT_DIR" "$GT/out" >/dev/null
+if grep -q '@@' "$GT/out/ke-net-screen-home-README.txt"; then echo "[fail] home README has an unrendered placeholder"; exit 1; fi
+if awk 'length > 74 { bad = 1 } END { exit !bad }' "$GT/out/ke-net-screen-home-README.txt"; then
+  echo "[fail] home README has a line over 74 characters (whiptail shows 74 on an 80-column screen)"; exit 1
+fi
+grep -q '^IMAGE_COMMIT=.' "$GT/out/image-info"
+rm -rf "$GT"
+
+# The privacy sweep guards every commit (local git hooks) and step 6 of the release; prove
+# it still flags what it must and passes the placeholders. Fixtures are assembled at run
+# time, so this file never holds a literal MAC, address or mention itself.
+echo "[check] privacy sweep: self-test"
+PT=$(mktemp -d)
+printf 'mac %s:%s:%s:%s:%s:%s\n' 02 00 5e 10 20 30 > "$PT/bad-mac.txt"
+printf 'host %s.%s.%s.%s\n' 10 20 30 40 > "$PT/bad-ip.txt"
+printf 'thanks %s%s\n' '@' someone > "$PT/bad-mention.md"
+# shellcheck disable=SC2016  # the backticks are literal Markdown, not a command
+printf 'appliance %s, range %s, cron `%s%s`\n' 192.168.0.53 192.168.0.0/24 '@' reboot > "$PT/good.md"
+for f in bad-mac.txt bad-ip.txt bad-mention.md; do
+  if scripts/privacy-sweep.sh --files "$PT/$f" >/dev/null 2>&1; then
+    echo "[fail] privacy-sweep.sh did not flag $f"; rm -rf "$PT"; exit 1
+  fi
+done
+if ! scripts/privacy-sweep.sh --files "$PT/good.md" >/dev/null 2>&1; then
+  echo "[fail] privacy-sweep.sh flagged the public placeholders"; rm -rf "$PT"; exit 1
+fi
+rm -rf "$PT"
+
 # Prevent shipping with an accidental hardcoded default password.
 echo "[check] hardcoded Pi-hole password"
 if grep -R --line-number "pihole setpassword Ch@ngeM3" layer; then
@@ -145,6 +188,7 @@ fi
 echo "[check] env template contract"
 grep -q '^PIHOLE_PASSWORD=' .env.example
 grep -q '^PIHOLE_REGEX_DENY=' .env.example
+grep -q '^PIHOLE_EXACT_ALLOW=' .env.example
 grep -q '^UNBOUND_EXTRA_HARDENING=' .env.example
 grep -q '^DOT_TERMINATOR=' .env.example
 grep -q '^IMAGE_ROOT_PART_SIZE=' .env.example
@@ -227,6 +271,10 @@ grep -q 'ke-observability.conf' layer/ke-10-unbcfg.yaml
 grep -q 'auto-trust-anchor-file' scripts/build-unbound.sh
 grep -q 'pihole_regex_deny: \$PIHOLE_REGEX_DENY' config/ke-net-screen.yaml
 grep -q '^# X-Env-Var-pihole_regex_deny' layer/ke-00-layer.yaml
+grep -q 'pihole_exact_allow: \$PIHOLE_EXACT_ALLOW' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-pihole_exact_allow' layer/ke-00-layer.yaml
+grep -q 'export PIHOLE_EXACT_ALLOW=' ke-net-screen.sh
+grep -q 'import_exact_allow.py' layer/ke-15-piholecfg.yaml
 
 # Since rpi-image-gen v2.8.0-88 the kernel command line is assembled from drop-ins; ours must exist
 # and carry the governor the health check asserts.

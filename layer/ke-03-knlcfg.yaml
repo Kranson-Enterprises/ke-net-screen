@@ -107,3 +107,13 @@ mmdebstrap:
           echo "ke-knlcfg: $f not requested"
         fi
       done
+    - |
+      # Audio stays off (dtparam=audio=off), but alsa-utils stays installed: raspi-config
+      # depends on it. Its udev rule 90-alsa-restore.rules jumps to a label it no longer
+      # defines, and udevd logs four warnings about that on every boot. Mask the rule (a
+      # link to /dev/null in /etc/udev/rules.d replaces the packaged file); the validator
+      # runs `udevadm verify` on every rules file in the image.
+      set -eu
+      install -d -m 0755 "$1/etc/udev/rules.d"
+      ln -sfn /dev/null "$1/etc/udev/rules.d/90-alsa-restore.rules"
+      echo "ke-knlcfg: 90-alsa-restore.rules masked (audio off; the packaged rule is broken)"

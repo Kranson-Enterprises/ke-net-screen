@@ -1,0 +1,41 @@
+# METABEGIN
+# X-Env-Layer-Name: ke-guide
+# X-Env-Layer-Desc: Home guide - the box's own README rendered at build, ke-menu, one login hint (KE_HOME_GUIDE)
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Category: general
+# X-Env-Layer-Requires: ke-monitor,ke-unbsrccfg
+# X-Env-VarRequires: IGconf_device_hostname
+# METAEND
+# The box explains itself: KE_HOME_GUIDE=y (the default) installs
+#   /usr/local/share/ke-net-screen/ke-net-screen-home-README.txt  rendered by
+#       home/guide/render-home-guide.sh from the values this build uses, linked as
+#       ~/ke-net-screen-home-README.txt
+#   /usr/local/share/ke-net-screen/image-info                     build facts for ke-menu
+#   /usr/local/share/ke-net-screen/ke-menu-groups.map             the menu's groups
+#   /usr/local/bin/ke-menu                                        status screen + grouped tools
+#   /etc/update-motd.d/95-ke-net-screen                           one login line
+# KE_HOME_GUIDE=n installs none of them. The menu never opens by itself. Requires
+# ke-unbsrccfg so the README can name the Unbound that ships, and ke-monitor so every
+# tool the map lists is already in /usr/local/bin (ke-00 adds the unbound-* helpers last;
+# scripts/validate-deploy-artifacts.sh runs `ke-menu --check` on the finished rootfs).
+mmdebstrap:
+  suite: trixie
+  variant: minbase
+  customize-hooks:
+    - |
+      # Home guide (KE_HOME_GUIDE, default y): README, ke-menu, login hint.
+      REPO_ROOT=${SRCROOT:?SRCROOT is required}
+      case "${IGconf_ke_home_guide:-y}" in
+        y) ;;
+        n) echo "INFO: ke-guide: KE_HOME_GUIDE=n, no home guide installed"; exit 0 ;;
+        *) echo "ERROR: ke-guide: KE_HOME_GUIDE must be y or n (got '${IGconf_ke_home_guide}')" >&2; exit 1 ;;
+      esac
+      SHARE="$1/usr/local/share/ke-net-screen"
+      install -d -m 0755 "$SHARE" "$1/usr/local/bin" "$1/etc/update-motd.d"
+      bash "$REPO_ROOT/home/guide/render-home-guide.sh" "$1" "$REPO_ROOT" "$SHARE" \
+        || { echo "ERROR: ke-guide: rendering the home README failed" >&2; exit 1; }
+      chmod 0644 "$SHARE/ke-net-screen-home-README.txt" "$SHARE/image-info"
+      install -m 0644 "$REPO_ROOT/home/guide/ke-menu-groups.map" "$SHARE/ke-menu-groups.map"
+      install -m 0755 "$REPO_ROOT/home/guide/ke-menu" "$1/usr/local/bin/ke-menu"
+      install -m 0755 "$REPO_ROOT/home/guide/95-ke-net-screen" "$1/etc/update-motd.d/95-ke-net-screen"
+      uchroot "$1" 'ln -sfn /usr/local/share/ke-net-screen/ke-net-screen-home-README.txt /home/$IGconf_device_user1/ke-net-screen-home-README.txt'

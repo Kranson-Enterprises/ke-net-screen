@@ -1,0 +1,98 @@
+ke-net-screen: this box's guide
+===============================
+
+This Raspberry Pi answers and filters DNS for the home network: the
+look-ups every phone, computer and TV makes before it opens a web site
+or an app.
+
+  Pi-hole    answers every device on port 53 and blocks the names on
+             its ad and tracker blocklists.
+  Unbound    looks names up itself, starting from the internet's root
+             servers. It checks their DNSSEC signatures, which prove an
+             answer was not forged. No public DNS service sits between.
+  DoT        @@DOT_LINE@@
+  DHCP       @@DHCP_LINE@@
+
+
+DAILY USE
+---------
+  Admin page   https://@@ADDRESS@@/admin
+               The browser warns that the connection is not private: the
+               box made its own certificate at first boot. On this address
+               it is safe to continue (often under "Advanced").
+               Lost the password? Set a new one:  sudo pihole setpassword
+  Menu         Type  ke-menu  for a status screen and the tools, in
+               groups. Choices marked [sudo] run as administrator; the
+               menu shows the command and asks first. The rest only look.
+               In the boxes: arrow keys, then Enter; Esc goes back.
+               ke-menu --plain  shows the same menu as numbered text.
+  Tools        ~/scripts holds every tool. Most explain themselves with
+               --help. Tools that change something need sudo.
+  Logs         journalctl -u pihole-FTL     Pi-hole
+               journalctl -u unbound        Unbound
+               /var/log/pihole/             Pi-hole's own logs
+               /var/log/dns-health.log      daily health check
+               /var/log/net-snapshot.log    hourly network counters
+               /var/log/power-report.log    hourly power and temperature
+               /var/log/stunnel-dot.log     DoT connections (DoT on only)
+               ke-menu, Maintenance, "Collect logs" gathers them all
+               into ~/appliance-logs.
+
+
+IF SOMETHING IS WRONG
+---------------------
+Web sites stop loading on every device at home, or a PROBLEM line shows:
+
+  1. Type  ke-menu  and choose Status. The PROBLEM line names the part.
+  2. Restart the box:  sudo reboot  (if you cannot log in, unplug it for
+     10 seconds). Wait 2 minutes, then look at Status again.
+  3. Still wrong: ke-menu, Maintenance, "Collect logs", and pass
+     ~/appliance-logs to whoever looks after this box.
+  4. To run the home network without this box: @@WITHOUT_BOX@@
+
+
+AFTER A REFLASH
+---------------
+A new card makes this a new box to the rest of the network.
+
+  1. Give it 2 to 5 minutes after the first power-on. Pi-hole installs
+     itself on first boot and needs the internet for that.
+  2. SSH warns that the host key changed. That is expected once; check
+     it before you accept it:
+       on this box (keyboard and screen):
+         ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+       on your computer:
+         ssh-keyscan -t ed25519 @@ADDRESS@@ | ssh-keygen -lf -
+     When the two fingerprints match, run this on your computer, then
+     connect again:
+         ssh-keygen -R @@ADDRESS@@
+  3. Log in, type  ke-menu  and choose Status. When the install is done,
+     the Pi-hole (DNS) line starts with OK.
+  4. The admin page shows a new certificate warning, for the same reason.
+  5. Settings kept only on the card are gone. Set them again if you used
+     them:
+       sudo schedule-reboot.sh     the scheduled reboot
+       sudo enable-cache-dump.sh   cache dumps for "Collect logs"
+
+
+THIS IMAGE
+----------
+  Built from        ke-net-screen @@IMAGE_COMMIT@@, on @@BUILD_DATE@@
+  System            @@DEBIAN@@
+  Name, address     @@HOSTNAME@@, @@ADDRESS@@
+  Pi-hole           installer @@PIHOLE_CORE@@. FTL and the web interface
+                    are the newest release on the day of first boot;
+                    pihole -v shows them.
+  Unbound           @@UNBOUND_VERSION@@
+  Settings          Unbound: @@UNBOUND_TCP@@
+                    Pi-hole: @@FTL_TCP@@
+                    DoT: @@DOT_TUNING@@
+  Scheduled reboot  none on a new card (AFTER A REFLASH, step 5)
+
+
+MORE
+----
+  Source code and full documentation
+      https://github.com/kranson-enterprises/ke-net-screen
+  Company and contact
+      https://www.mijug.net/about/

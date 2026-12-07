@@ -3,7 +3,7 @@
 # X-Env-Layer-Desc: Kranson Enterprise Layer description
 # X-Env-Layer-Version: 1.0.0
 # X-Env-Layer-Category: general
-# X-Env-Layer-Requires: systemd-net-min,ke-unbsrccfg,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor
+# X-Env-Layer-Requires: systemd-net-min,ke-unbsrccfg,ke-unbcfg,ke-piholecfg,ke-avhicfg,ke-monitor,ke-guide
 #
 # X-Env-VarPrefix: ke
 #
@@ -22,6 +22,17 @@
 # X-Env-Var-pihole_regex_deny-Required: n
 # X-Env-Var-pihole_regex_deny-Valid: string-or-empty
 # X-Env-Var-pihole_regex_deny-Set: y
+#
+# X-Env-Var-pihole_exact_allow:
+# X-Env-Var-pihole_exact_allow-Desc: Semicolon-separated domains imported into
+#  gravity.db at first boot (ke-piholecfg) as Pi-hole exact allow entries. An exact
+#  allow entry wins over every blocklist for that one name, so a blocklist false
+#  positive is fixed without dropping the whole list. Example: github.com. Empty
+#  (the default) imports nothing. Set from .env as PIHOLE_EXACT_ALLOW via
+#  config/ke-net-screen.yaml.
+# X-Env-Var-pihole_exact_allow-Required: n
+# X-Env-Var-pihole_exact_allow-Valid: string-or-empty
+# X-Env-Var-pihole_exact_allow-Set: y
 #
 # X-Env-Var-dot_terminator:
 # X-Env-Var-dot_terminator-Desc: y installs a DNS-over-TLS terminator (stunnel) on
@@ -118,6 +129,16 @@
 # X-Env-Var-sysctl_no_io_uring-Required: n
 # X-Env-Var-sysctl_no_io_uring-Valid: string-or-empty
 # X-Env-Var-sysctl_no_io_uring-Set: y
+#
+# X-Env-Var-home_guide:
+# X-Env-Var-home_guide-Desc: y (the default) installs the home guide (ke-guide): a
+#  README rendered from this build's values (~/ke-net-screen-home-README.txt), the
+#  ke-menu status screen and grouped tools, and one login line naming ke-menu.
+#  n installs none of them. Set from .env as KE_HOME_GUIDE via
+#  config/ke-net-screen.yaml.
+# X-Env-Var-home_guide-Required: n
+# X-Env-Var-home_guide-Valid: string-or-empty
+# X-Env-Var-home_guide-Set: y
 # METAEND
 mmdebstrap:
   suite: trixie
