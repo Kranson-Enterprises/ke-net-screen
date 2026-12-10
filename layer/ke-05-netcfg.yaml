@@ -39,6 +39,16 @@ mmdebstrap:
       DNS1=${IGconf_network_dns1:?IGconf_network_dns1 is required}
       DNS2=${IGconf_network_dns2:?IGconf_network_dns2 is required}
       DOMAIN=${IGconf_network_domain:?IGconf_network_domain is required}
+      # IPv6 local addresses (NETWORK_IPV6_LOCAL_PREFIX in .env, ke.ipv6_local_prefix):
+      # empty (the default) keeps IPv6 off on this link, as before. A unique local /64
+      # (fdXX:XXXX:XXXX:SSSS::/64) makes the appliance announce that prefix so LAN devices
+      # give themselves local IPv6 addresses, with router lifetime 0 (no IPv6 route out)
+      # and no DNS servers, so DNS stays on the IPv4 address DHCP hands out.
+      IPV6_LOCAL_PREFIX=$(printf '%s' "${IGconf_ke_ipv6_local_prefix:-}" | tr 'A-F' 'a-f')
+      if [ -n "$IPV6_LOCAL_PREFIX" ] && ! printf '%s\n' "$IPV6_LOCAL_PREFIX" | grep -qE '^fd[0-9a-f]{2}(:[0-9a-f]{1,4}){2,3}::/64$'; then
+        echo "Invalid NETWORK_IPV6_LOCAL_PREFIX: $IPV6_LOCAL_PREFIX (want a unique local /64 such as fd12:3456:789a:1::/64)" >&2
+        exit 1
+      fi
 
       if [ "$USE_DHCP" = "y" ]; then
         DHCP_MODE=yes
@@ -125,7 +135,8 @@ mmdebstrap:
       EOF
       fi
 
-      cat >> "$1/etc/systemd/network/01-$INTERFACE.network" <<-EOF
+      if [ -z "$IPV6_LOCAL_PREFIX" ]; then
+        cat >> "$1/etc/systemd/network/01-$INTERFACE.network" <<-EOF
 
       # Disable IPv6 Router Advertisements
       # (IPv6 not currently required for this setup)
@@ -134,6 +145,22 @@ mmdebstrap:
       # Disable IPv6 link-local addressing
       # (IPv6 not currently required for this setup)
       LinkLocalAddressing=no
+      EOF
+      else
+        cat >> "$1/etc/systemd/network/01-$INTERFACE.network" <<-EOF
+
+      # IPv6 local addresses (NETWORK_IPV6_LOCAL_PREFIX): announce $IPV6_LOCAL_PREFIX
+      # (see [IPv6SendRA] and [IPv6Prefix] below). The appliance keeps a link-local
+      # address only, ignores the gateway's Router Advertisements, and never forwards:
+      # sending RAs would otherwise switch IPv6 forwarding on for this link.
+      IPv6AcceptRA=no
+      LinkLocalAddressing=ipv6
+      IPv6SendRA=yes
+      IPv6Forwarding=no
+      EOF
+      fi
+
+      cat >> "$1/etc/systemd/network/01-$INTERFACE.network" <<-EOF
 
       [Link]
       # Wait for this interface to be online before considering boot complete
@@ -152,6 +179,34 @@ mmdebstrap:
       # Destination=10.0.0.0/8
       # Metric=100
       EOF
+
+      if [ -n "$IPV6_LOCAL_PREFIX" ]; then
+        cat >> "$1/etc/systemd/network/01-$INTERFACE.network" <<-EOF
+
+      [IPv6SendRA]
+      # Router lifetime 0: not a router, so devices get no IPv6 default route and reach
+      # the internet over IPv4 only. No DHCPv6, no DNS servers and no search domains in
+      # the announcement (EmitDNS and EmitDomains default to yes and would fall back to
+      # an uplink's servers), so every device keeps asking the IPv4 DNS address.
+      RouterLifetimeSec=0
+      Managed=no
+      OtherInformation=no
+      EmitDNS=no
+      EmitDomains=no
+      UplinkInterface=:none
+
+      [IPv6Prefix]
+      Prefix=$IPV6_LOCAL_PREFIX
+      AddressAutoconfiguration=yes
+      OnLink=yes
+      # The appliance takes no address in the prefix: its services stay on IPv4.
+      Assign=no
+      # networkd's defaults, stated: if the announcements stop, devices drop the
+      # addresses within an hour.
+      PreferredLifetimeSec=1800
+      ValidLifetimeSec=3600
+      EOF
+      fi
 
       # Include domain /etc/networks file for proper name resolution
       install -d "$1/etc"

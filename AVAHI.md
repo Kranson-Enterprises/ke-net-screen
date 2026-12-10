@@ -17,6 +17,22 @@ The appliance has one interface (`eth0`) with IPv4 addresses only — layer `ke-
 `/etc/systemd/network/01-eth0.network` with `LinkLocalAddressing=no` — so avahi joins mDNS
 on `eth0.IPv4` alone.
 
+With `NETWORK_IPV6_LOCAL_PREFIX` set (see CONFIG-OVERVIEW, IPv6 Local Addresses), `eth0` also
+gets an IPv6 link-local address, and avahi then joins mDNS on `eth0.IPv6` as well, so paired
+devices on the LAN can find each other and the appliance over local IPv6 links. Avahi publishes
+the link-local address (`ke-localdns.local` AAAA, its reverse record, and the services) because it
+is the only IPv6 address on `eth0`.
+
+Avahi counts `eth0.IPv4` and `eth0.IPv6` as two interfaces, and its reflector only checks that a
+packet leaves on a different interface from the one it came in on. With `reflect-ipv = yes` it
+would therefore copy between IPv4 and IPv6 on the one wire: a device's IPv4 announcement of a
+filtered service type re-sent over IPv6 (cache-flush bits kept), and every IPv4 query re-asked
+over IPv6 (the reflect filters apply to answers only), and the reverse. On one link every device
+already speaks both families, so the copies add only multicast traffic, which is costly on
+Wi-Fi. When `NETWORK_IPV6_LOCAL_PREFIX` is set, `ke-avhicfg` therefore writes
+`reflect-ipv=no` (with a comment line) in place of `reflect-ipv=yes`; everything else in the file
+stays as in the repository, and with the prefix unset the file is unchanged.
+
 ## How the File Reaches the Image
 
 | Piece | Source | Notes |
@@ -41,7 +57,7 @@ compiled default.
 | `domain-name` | `local` | `local` | Standard mDNS domain | Anything but `.local` is outside the mDNS standard |
 | `browse-domains` | none (plus default and announced) | `IGconf_network_domain` (the LAN's DNS domain) | Wide-area DNS-SD browsing of the LAN domain; needs `enable-wide-area=yes` | Removing it stops unicast DNS-SD browse queries for that domain |
 | `use-ipv4` | yes | yes | mDNS runs over IPv4 here | `no` = no mDNS at all on this host |
-| `use-ipv6` | yes | yes | Part of the image's IPv6 posture | With no IPv6 address on `eth0` the IPv6 side sees nothing today |
+| `use-ipv6` | yes | yes | Part of the image's IPv6 posture | With no IPv6 address on `eth0` the IPv6 side sees nothing by default; with `NETWORK_IPV6_LOCAL_PREFIX` it runs on the link-local address |
 | `allow-interfaces` | all except loopback and point-to-point | `IGconf_network_interface` (`eth0`) | Only the LAN NIC | Adding an interface (e.g. Wi-Fi) gives the reflector a second network |
 | `deny-interfaces` | none | not set | — | Takes precedence over `allow-interfaces` |
 | `check-response-ttl` | no | no (explicit) | Compatibility with current mDNS stacks | `yes` drops packets whose IP TTL is not 255: extra protection, may break some peers |
@@ -90,8 +106,8 @@ setting is kept as tuned; switching it to `no` is the one-line mitigation if wan
 
 | Option | Avahi default | This image | Why | Effect of changing |
 | --- | --- | --- | --- | --- |
-| `enable-reflector` | no | yes | Prepared for bridging mDNS between networks (for example a second interface such as Wi-Fi) | **Inert today**: one interface, IPv4 only, so there is nothing to reflect between. Still opens two legacy-unicast sockets |
-| `reflect-ipv` | no | yes | Reflect between IPv4 and IPv6 | Inert today (no IPv6 address); the man page calls it "usually not recommended" |
+| `enable-reflector` | no | yes | Prepared for bridging mDNS between networks (for example a second interface such as Wi-Fi) | **Inert by default**: one interface, IPv4 only, so there is nothing to reflect between. Still opens two legacy-unicast sockets. With `NETWORK_IPV6_LOCAL_PREFIX` it stays on, with `reflect-ipv=no` |
+| `reflect-ipv` | no | yes | Reflect between IPv4 and IPv6 | Inert by default (no IPv6 address). With `NETWORK_IPV6_LOCAL_PREFIX` set the image writes `no`, because `eth0.IPv6` would otherwise be a second network on the same wire (see the top of this page). The man page calls it "usually not recommended" |
 | `reflect-filters` | all services | 7 service types (below) | Only these are reflected once the reflector has two networks | See Reflector Filtering |
 
 The reflector becomes live as soon as avahi sees a second network: another interface in

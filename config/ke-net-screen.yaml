@@ -63,6 +63,9 @@ ke:
   sysctl_no_io_uring: $SYSCTL_NO_IO_URING
   # y installs the home guide: rendered README, ke-menu, one login line; n = none.
   home_guide: $KE_HOME_GUIDE
+  # Unique local /64 announced to the LAN for local IPv6 addresses (router lifetime 0,
+  # no DNS servers: DNS stays on IPv4); empty = IPv6 off on the link (ke-netcfg).
+  ipv6_local_prefix: $NETWORK_IPV6_LOCAL_PREFIX
 
 network:
   interface: $NETWORK_INTERFACE

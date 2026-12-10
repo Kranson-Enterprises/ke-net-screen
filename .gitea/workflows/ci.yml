@@ -2,6 +2,8 @@
 # .gitea/workflows/ once it exists, and GitHub never reads .gitea/, so there is no
 # .github/workflows/ any more. The jobs suit the self-hosted runner: container jobs on native
 # arm64, no host mounts, and privileged (rootless) only for the manual integration build.
+# Path filters: revisit when fleet folders are added (owner, 2026-12-09); scripts/, home/ and
+# vendors/ changes start no run today.
 name: ke-net-screen-ci
 
 on:
@@ -28,10 +30,29 @@ on:
   workflow_dispatch:
     inputs:
       run_integration_build:
-        description: "Run full image build"
+        description: "Run the integration build (root filesystem and its checks)"
         required: false
         default: false
         type: boolean
+      build_image:
+        description: "Integration build: also make the .img (off: root filesystem and checks only)"
+        required: false
+        default: false
+        type: boolean
+      full_deploy:
+        description: "Integration build: full deploy set (.img, SBOM, IDP bundle, zstd), as a release verifies"
+        required: false
+        default: false
+        type: boolean
+
+# One run of this workflow at a time, across every branch and event: both runners live on
+# the image build host, and within a run integration-build already waits for validate. A run
+# that arrives while another is in progress waits; cancel-in-progress stays false so a
+# running image build is never cut short. As on GitHub, a group holds one running and one
+# pending run: a newer pending run replaces an older one that has not started.
+concurrency:
+  group: ke-net-screen-ci
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -82,15 +103,24 @@ jobs:
           fi
           echo "OK: no container engine socket in the job"
 
-  # Manual only (Actions -> ke-net-screen-ci -> Run workflow, tick "Run full image build").
-  # Pushes and pull requests skip this job. Public configuration (no private overlay),
-  # package-managed Unbound, dummy password and a throwaway SSH key: it proves the public
-  # tree builds, it is not a deployable image.
+  # Manual only (Actions -> ke-net-screen-ci -> Run workflow, tick "Run the integration
+  # build"). Pushes and pull requests skip this job. Public configuration (no private
+  # overlay), dummy password and a throwaway SSH key: it proves the public tree builds and
+  # passes the validator's root filesystem checks; it is not a deployable image. Unbound is
+  # the Debian package on purpose (owner, 2026-12-09): private builds use the vendored source,
+  # and this job keeps proving the image works without it.
+  # What it makes: by default the root filesystem only, no .img (ke-net-screen.sh
+  # --no-image: rpi-image-gen build -f), until an image registry is chosen. "Also make the
+  # .img" adds the plain image (KE_DEPLOY_IMAGE_ONLY=y); "full deploy set" builds the image
+  # with its SBOM, IDP bundle and zstd, as a release build verifies.
   # Needs a PRIVILEGED (rootless) container. As root, rpi-image-gen skips `podman unshare` and
   # mmdebstrap's mode auto selects root mode, which mounts /proc, /sys and /boot/firmware into
   # the rootfs. Unprivileged, the mounts are skipped and raspi-firmware's postinst fails
   # ("missing /boot/firmware"); rootless --privileged builds cleanly (~5 min, 2026-11-23).
+  # It starts only after validate (same run) has passed: a failed or cancelled validate skips
+  # it. The `if:` below has no status function, so the implicit success() applies with it.
   integration-build:
+    needs: validate
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.run_integration_build == true || inputs.run_integration_build == 'true') }}
     # Same slim image, offered only by the privileged build runner.
     runs-on: ubuntu-26.04-slim-privileged
@@ -101,15 +131,16 @@ jobs:
         with:
           submodules: recursive
 
-      # ke-net-screen.sh's preflight requires sudo/parted/fdisk/lsblk to exist even for
-      # --build-only (it never runs them then); the slim image has none of them.
+      # --build-only needs none of the SD-card tools (sudo, parted, fdisk, ...), so only the
+      # job's own needs come first: ssh-keygen (throwaway key) and zstd (validator). Then
+      # rpi-image-gen's package list (rpi-image-gen/depends).
       - name: Install dependencies
         run: |
           SUDO=; [ "$(id -u)" -eq 0 ] || SUDO=sudo
           export DEBIAN_FRONTEND=noninteractive
           $SUDO apt-get update -qq
           $SUDO apt-get install -y -qq --no-install-recommends \
-            sudo parted fdisk util-linux openssh-client zstd
+            openssh-client zstd
           $SUDO ./rpi-image-gen/install_deps.sh
 
       # Throwaway credentials for a throwaway image. The password doubles as the image user's
@@ -128,21 +159,46 @@ jobs:
       # A clean checkout has no .env (gitignored), and the config's $PLACEHOLDERS (partition
       # sizes, network, toggles) then fail rpi-image-gen's parameter validation. Use the public
       # template. Sourcing it would override PIHOLE_PASSWORD and blank SSH_PUBKEY_USER1 (an
-      # empty key in the template), so pin both lines to the CI values.
+      # empty key in the template), so pin both lines to the CI values. Then what the build
+      # makes: no image (the default), the image only, or the full deploy set (which implies
+      # the image). BUILD_FLAGS goes to the wrapper and VALIDATE_SET to the validator.
       - name: Configuration from the public template
+        env:
+          BUILD_IMAGE: ${{ inputs.build_image }}
+          FULL_DEPLOY: ${{ inputs.full_deploy }}
         run: |
           cp .env.example .env
           sed -i -e "s/^PIHOLE_PASSWORD=.*/PIHOLE_PASSWORD=${PIHOLE_PASSWORD}/" \
                  -e '/^SSH_PUBKEY_USER1=/d' .env
           printf 'SSH_PUBKEY_USER1="%s"\n' "$SSH_PUBKEY_USER1" >> .env
+          if [ "$FULL_DEPLOY" = true ]; then
+            image_only=n; flags=; check=; what="the full deploy set (.img.zst, SBOM, IDP bundle)"
+          elif [ "$BUILD_IMAGE" = true ]; then
+            image_only=y; flags=; check=--image-only; what="the image only (plain .img, no SBOM or IDP bundle)"
+          else
+            image_only=y; flags=--no-image; check=--no-image; what="no image (root filesystem and its checks)"
+          fi
+          sed -i "s/^KE_DEPLOY_IMAGE_ONLY=.*/KE_DEPLOY_IMAGE_ONLY=${image_only}/" .env
+          grep '^KE_DEPLOY_IMAGE_ONLY=' .env
+          echo "Integration build makes: $what"
+          echo "BUILD_FLAGS=$flags" >> "$GITHUB_ENV"
+          echo "VALIDATE_SET=$check" >> "$GITHUB_ENV"
 
-      - name: Build integration image (build-only)
+      - name: Integration build (build-only)
         shell: bash
-        run: ./ke-net-screen.sh --build-only 2>&1 | tee "$RUNNER_TEMP/build.log"
+        run: ./ke-net-screen.sh --build-only ${BUILD_FLAGS:-} 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      - name: Validate deploy artifacts
-        run: scripts/validate-deploy-artifacts.sh --artifacts-only --build-log "$RUNNER_TEMP/build.log"
+      # Both phases: the deploy set, then the read-only checks of the root filesystem and the
+      # build-log scan (copy and missing-file errors, apt/dpkg errors). The job runs as root
+      # in the build container, so phase 2 runs directly instead of under podman unshare.
+      # The checks follow this build's own settings (packaged Unbound, DoT off in the public
+      # template); checks against the private build sources skip themselves: CI has none.
+      - name: Validate deploy set and root filesystem
+        run: scripts/validate-deploy-artifacts.sh ${VALIDATE_SET:-} --build-log "$RUNNER_TEMP/build.log"
 
+      # config.yaml* and bootstrap/final.env carry this run's THROWAWAY password (rpi-image-gen
+      # writes the resolved config). Kept for these dev builds (owner, 2026-12-09); a production
+      # build, with a real password, must never upload either (RELEASE.md).
       - name: Upload build metadata
         if: always()
         uses: actions/upload-artifact@v7
@@ -151,6 +207,6 @@ jobs:
           path: |
             ke-net-screen-build/bootstrap/**
             ke-net-screen-build/deploy-*/deployed.json
-            ke-net-screen-build/deploy-*/config.yaml.zst
+            ke-net-screen-build/deploy-*/config.yaml*
           if-no-files-found: warn
           retention-days: 14

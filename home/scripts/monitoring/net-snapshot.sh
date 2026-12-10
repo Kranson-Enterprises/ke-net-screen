@@ -14,7 +14,8 @@
 # Record: snapshot ts=<ISO> ip_in= udp_in= udp_noport= udp_in_err= udp_rcvbuf_err= tcp_pass=
 #         tcp_act= tcp_retrans= tcp_listen_drop= tcp_listen_overflow= v6_noroute= ra_in=
 #         listeners= estab= gw_up= upstream_ok=   (reachability fields appended since
-#         v0.3.6: 1/0 from single 2 s pings to the default gateway and 1.1.1.1; na = no ping)
+#         v0.3.6: 1 = a reply within 3 s to up to three pings, 0 = none; gateway = the default
+#         route, internet = 1.1.1.1, or 9.9.9.9 when 1.1.1.1 is silent; na = no ping)
 #         Counters are absolute since boot (nstat -a), so a week of load or loss is the
 #         difference between two records:  grep '^snapshot ' /var/log/net-snapshot.log | sed -n '1p;$p'
 #         A counter that nstat omits (zero, without -z) prints as 0.
@@ -37,7 +38,7 @@ while (( $# )); do
         -f|--full|full)       FULL=1 ;;
         -j|--journal-summary) JOURNAL_SUMMARY=1 ;;
         -h|--help)
-            sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *)
             echo "net-snapshot.sh: unknown argument '$1' (see --help)" >&2
@@ -96,16 +97,24 @@ printf '%s\n' "$ESTAB" | body
 # emit "--- recent martian/redirect kernel signals (needs 60-net-observe.conf) ---"
 # journalctl -k --since "1 hour ago" 2>/dev/null | grep -iE 'martian|redirect' | tail -20 | body || true
 
-# Reachability: one 2 s ping each to the default gateway and an internet anchor, so a
+# Reachability: pings to the default gateway and an internet anchor, so a
 # WAN or gateway outage is a first-class 0 in hourly history instead of a forensic
 # reconstruction (the 2026-10-24 and 10-26 gateway outages were rebuilt from RA deltas).
+# A target is up at its first reply to up to three pings 1 s apart, so one lost packet is
+# not an outage: -c1 -w3 = stop at one reply, give up after 3 s (with -w, -c counts the
+# replies required, so -c3 -w3 would need three). The anchor is 1.1.1.1, then 9.9.9.9 only
+# when 1.1.1.1 is silent. Worst case, nothing answers: 3 s gateway + 3 s + 3 s = 9 s.
 GW_IP=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
-GW_UP=na; UPSTREAM_OK=na
+GW_UP=na; UPSTREAM_OK=na; UPSTREAM_VIA=1.1.1.1,9.9.9.9
+reach() { ping -c1 -w3 "$1" >/dev/null 2>&1; }
 if command -v ping >/dev/null 2>&1; then
-    if [[ -n "$GW_IP" ]]; then ping -c1 -W2 "$GW_IP" >/dev/null 2>&1 && GW_UP=1 || GW_UP=0; fi
-    ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && UPSTREAM_OK=1 || UPSTREAM_OK=0
+    if [[ -n "$GW_IP" ]]; then reach "$GW_IP" && GW_UP=1 || GW_UP=0; fi
+    UPSTREAM_OK=0
+    for anchor in 1.1.1.1 9.9.9.9; do
+        if reach "$anchor"; then UPSTREAM_OK=1; UPSTREAM_VIA=$anchor; break; fi
+    done
 fi
-emit "--- path: gateway(${GW_IP:-?})=$GW_UP internet(1.1.1.1)=$UPSTREAM_OK ---"
+emit "--- path: gateway(${GW_IP:-?})=$GW_UP internet($UPSTREAM_VIA)=$UPSTREAM_OK ---"
 
 # One grep-able record per run (see header). The only line journald sees under --journal-summary.
 cnt() { local v; v=$(awk -v k="$1" '$1 == k { print $2; exit }' <<<"$NSTAT_OUT"); echo "${v:-0}"; }

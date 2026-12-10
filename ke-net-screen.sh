@@ -18,7 +18,7 @@
 #   RELEASE.md   Release preparation, validation, and publication checklist.
 #
 # Usage:
-#   ./ke-net-screen.sh [--preflight] [--build-only] [--source-unbound]
+#   ./ke-net-screen.sh [--preflight] [--build-only [--no-image]] [--source-unbound] [--apt-cache]
 
 set -e  # Exit immediately if a command exits with a non-zero status.
 set -u  # Treat unset variables as an error when substituting.
@@ -35,6 +35,7 @@ LAYER_CONFIG="ke-net-screen.yaml"
 DEFAULT_SD_DEVICE="/dev/mmcblk0"
 ENV_FILE="$PROJECT_ROOT/.env"
 BUILD_ONLY=0
+NO_IMAGE=0
 PREFLIGHT_ONLY=0
 UNBOUND_SOURCE=0
 APT_CACHE=0
@@ -79,8 +80,15 @@ usage() {
 Usage: ./ke-net-screen.sh [option]
 
 Options:
-  --preflight       Run prerequisite checks only and exit.
+  --preflight       Run prerequisite checks only and exit.  Checks the
+                    SD-card tools too, unless --build-only is also given.
   --build-only      Build image artifacts without writing to an SD card.
+                    Needs none of the SD-card tools (sudo, fdisk, parted,
+                    mkfs, dd, lsblk, rpi-imager).
+  --no-image        With --build-only: build and check the root filesystem
+                    but make no .img (rpi-image-gen build -f).  The IDP
+                    bundle and the SBOM go with the image, so deploy-*/
+                    holds the build metadata only.  For CI and quick checks.
   --source-unbound  Build Unbound from source (vendors/unbound) before
                     assembling the image.  Requires the vendors/unbound
                     submodule and libssl-dev + libexpat1-dev.
@@ -94,11 +102,15 @@ EOF
 force_rm() {
   # Remove a path that may contain files owned by build subuids (created by the
   # rootless mmdebstrap build).  Try a plain removal, then a user-namespace
-  # removal, and finally sudo.
+  # removal, and finally sudo when the host has it (a build-only host may not).
   local target="$1"
   rm -rf "$target" 2>/dev/null && return 0
   if command -v podman >/dev/null 2>&1 && podman unshare rm -rf "$target" 2>/dev/null; then
     return 0
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Error: cannot remove $target (plain and podman unshare removal failed; sudo is not installed)." >&2
+    return 1
   fi
   sudo rm -rf "$target"
 }
@@ -154,6 +166,10 @@ while [[ $# -gt 0 ]]; do
       BUILD_ONLY=1
       shift
       ;;
+    --no-image)
+      NO_IMAGE=1
+      shift
+      ;;
     --source-unbound)
       UNBOUND_SOURCE=1
       shift
@@ -174,6 +190,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Writing an SD card needs the .img, so --no-image only makes sense with --build-only.
+if [[ $NO_IMAGE -eq 1 && $BUILD_ONLY -eq 0 ]]; then
+  echo "Error: --no-image needs --build-only (writing an SD card needs the .img)." >&2
+  exit 1
+fi
+
 if [[ -f "$ENV_FILE" ]]; then
   echo "Loading environment from $ENV_FILE"
   set -a
@@ -182,6 +204,9 @@ if [[ -f "$ENV_FILE" ]]; then
   # Optional keys: an unset placeholder must still expand (to empty) in the config.
   export PIHOLE_REGEX_DENY="${PIHOLE_REGEX_DENY:-}"
   export PIHOLE_EXACT_ALLOW="${PIHOLE_EXACT_ALLOW:-}"
+  # IPv6 local addresses: a unique local /64 the appliance announces to the LAN (router
+  # lifetime 0, no DNS servers); empty (the default) keeps IPv6 off on the link.
+  export NETWORK_IPV6_LOCAL_PREFIX="${NETWORK_IPV6_LOCAL_PREFIX:-}"
   # Unbound extra toolchain hardening (fortify 3 + stack-clash): y/n toggle from
   # .env; default off so builds stay portable to toolchains without support.
   export UNBOUND_EXTRA_HARDENING="${UNBOUND_EXTRA_HARDENING:-n}"
@@ -253,12 +278,23 @@ if (( 10#${FTL_MAX_TCP_CONNECTIONS:-60} != 60 )) && (( 10#${FTL_MAX_TCP_CONNECTI
   echo "FTL_MAX_TCP_CONNECTIONS=${FTL_MAX_TCP_CONNECTIONS} must be 1-${FTL_TCP_RUNG} (at most half of UNBOUND_INCOMING_NUM_TCP=${UNBOUND_INCOMING_NUM_TCP:-10}), or 60 for FTL's default" >&2; exit 1
 fi
 
-require_commands() {
-  local commands=(git sudo fdisk parted mkfs dd lsblk)
-  if [[ $BUILD_ONLY -eq 0 && $PREFLIGHT_ONLY -eq 0 ]]; then
-    commands+=(rpi-imager)
-  fi
+# Fail fast on an unusable NETWORK_IPV6_LOCAL_PREFIX (the ke-netcfg hook refuses it too):
+# empty, or a unique local /64 (fd + 40-bit global ID + subnet ID), e.g. fd12:3456:789a:1::/64.
+if [[ -n "${NETWORK_IPV6_LOCAL_PREFIX:-}" ]] && ! grep -qiE '^fd[0-9a-f]{2}(:[0-9a-f]{1,4}){2,3}::/64$' <<<"${NETWORK_IPV6_LOCAL_PREFIX}"; then
+  echo "NETWORK_IPV6_LOCAL_PREFIX=${NETWORK_IPV6_LOCAL_PREFIX} must be empty or a unique local /64 such as fd12:3456:789a:1::/64" >&2; exit 1
+fi
 
+# KE_DEPLOY_IMAGE_ONLY (y/n, default n) shapes the deploy set; it is read where the
+# rpi-image-gen overrides are put together, below. Refuse a typo before the build starts.
+case "${KE_DEPLOY_IMAGE_ONLY:-n}" in
+  y|n) ;;
+  *) echo "KE_DEPLOY_IMAGE_ONLY must be y or n (got '${KE_DEPLOY_IMAGE_ONLY}')" >&2; exit 1 ;;
+esac
+
+# What every run needs, a build-only run included. rpi-image-gen checks its own
+# packages (rpi-image-gen/depends) when it starts.
+require_build_commands() {
+  local cmd commands=(git)
   for cmd in "${commands[@]}"; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
       echo "Error: $cmd is not installed. Please install it and try again."
@@ -269,10 +305,28 @@ require_commands() {
   return 0
 }
 
+# What writing the SD card needs. Checked only when a card will be written (no
+# --build-only), so a build host or CI job without these tools can still build.
+require_card_write_commands() {
+  local cmd commands=(sudo fdisk parted mkfs dd lsblk rpi-imager)
+  for cmd in "${commands[@]}"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "Error: $cmd is not installed. Please install it and try again."
+      echo "It is needed to write the SD card; --build-only builds without it."
+      return 1
+    fi
+  done
+
+  return 0
+}
+
 check_prereqs() {
   resolve_build_user_pubkey || return 1
 
-  require_commands || return 1
+  require_build_commands || return 1
+  if [[ $BUILD_ONLY -eq 0 ]]; then
+    require_card_write_commands || return 1
+  fi
 
   if [[ ! -x "$PROJECT_ROOT/rpi-image-gen/rpi-image-gen" ]]; then
     echo "Error: rpi-image-gen tool is missing at $PROJECT_ROOT/rpi-image-gen/rpi-image-gen"
@@ -458,6 +512,16 @@ fi
 force_rm "$OUTDIR"
 mkdir -p "$OUTDIR"
 
+# What this build is asked to make, for scripts/validate-deploy-artifacts.sh: it picks the
+# checks that apply (source-built or packaged Unbound) and the deploy set to expect. The
+# ke-unbsrccfg hook falls back to the package when no source build is staged; recording the
+# intent here lets the validator catch that fallback instead of accepting it.
+{
+  echo "# Written by ke-net-screen.sh: what this build was asked to make (read by the validator)."
+  echo "KE_BUILD_UNBOUND=$([[ $UNBOUND_SOURCE -eq 1 ]] && echo source || echo package)"
+  echo "KE_BUILD_IMAGE=$([[ $NO_IMAGE -eq 1 ]] && echo n || echo y)"
+} > "$OUTDIR/ke-build.env"
+
 if [[ $UNBOUND_SOURCE -eq 1 ]]; then
   echo "[unbound-source] Building Unbound from source before image assembly...--with-pihole-conf-check"
   bash "$SCRIPT_DIR/scripts/build-unbound.sh" "$OUTDIR" --with-pihole-conf-check
@@ -466,22 +530,51 @@ else
   echo "[unbound-source] Source mode disabled; image will use package-managed unbound (default)."
 fi
 
+# rpi-image-gen configuration overrides (IGconf_<key>=<value>), handed over after one `--`.
+IG_OVERRIDES=()
+
 # Optional host-side APT package cache. Lives in the project directory so it
 # persists across builds (it is excluded from git, like the Unbound build dir)
 # and is handed to rpi-image-gen via IGconf_sys_apt_cachedir.
-BUILD_ARGS=()
 if [[ $APT_CACHE -eq 1 ]]; then
   mkdir -p "$APT_CACHE_DIR"
   echo "[apt-cache] Using host-side APT package cache at $APT_CACHE_DIR"
-  BUILD_ARGS+=(-- "IGconf_sys_apt_cachedir=$APT_CACHE_DIR")
+  IG_OVERRIDES+=("IGconf_sys_apt_cachedir=$APT_CACHE_DIR")
 else
   echo "[apt-cache] Cache disabled; packages will be downloaded fresh (pass --apt-cache to enable)."
 fi
 
+# No image (--no-image, CI's default): rpi-image-gen builds the root filesystem (every layer
+# and hook up to its SBOM step) and skips image generation (genimage and the pre/postimage
+# hooks). The IDP bundle is made from the image's partitions, so it cannot be built; the
+# SBOM could still be scanned from the root filesystem, but it is the image's bill of
+# materials, so it is left out with the image. Metadata is deployed uncompressed.
+# Image-only deploy set (KE_DEPLOY_IMAGE_ONLY=y, meant for CI): skip the SBOM (syft) and
+# the IDP provisioning bundle, and deploy plain files instead of zstd-compressed ones, so
+# deploy-*/ holds the .img and the build metadata only. The image comes from the same
+# layers either way. Default n: the full set a release build verifies.
+IG_FLAGS=()
+if [[ $NO_IMAGE -eq 1 ]]; then
+  echo "[image] --no-image: rpi-image-gen builds the root filesystem only (build -f); no .img is made."
+  echo "[deploy] --no-image: the IDP bundle requires the image (it packs the image's partitions), so it is off."
+  echo "[deploy] --no-image: the SBOM is the image's bill of materials, so it is off with the image (syft could still scan the root filesystem)."
+  echo "[deploy] --no-image: deploy-*/ holds the build metadata only, uncompressed; KE_DEPLOY_IMAGE_ONLY does not apply."
+  IG_FLAGS=(-f)
+  IG_OVERRIDES+=(IGconf_sbom_enable=n IGconf_image_idp_enable=n IGconf_deploy_compression=none)
+elif [[ "${KE_DEPLOY_IMAGE_ONLY:-n}" == y ]]; then
+  echo "[deploy] KE_DEPLOY_IMAGE_ONLY=y: image only (no SBOM, no IDP bundle, uncompressed .img)."
+  IG_OVERRIDES+=(IGconf_sbom_enable=n IGconf_image_idp_enable=n IGconf_deploy_compression=none)
+else
+  echo "[deploy] Full deploy set: .img.zst, SBOM and IDP bundle (KE_DEPLOY_IMAGE_ONLY=n)."
+fi
+
+BUILD_ARGS=()
+if (( ${#IG_OVERRIDES[@]} )); then
+  BUILD_ARGS=(-- "${IG_OVERRIDES[@]}")
+fi
+
 # Execute with the options file
-./rpi-image-gen build -S "$SCRIPT_DIR" -c "$LAYER_CONFIG" -B "$OUTDIR" "${BUILD_ARGS[@]}"
-# skip invoking syft
-# ./rpi-image-gen build -S "$SCRIPT_DIR" -c "$LAYER_CONFIG" -B "$OUTDIR" -- IGconf_sbom_enable=n
+./rpi-image-gen build "${IG_FLAGS[@]}" -S "$SCRIPT_DIR" -c "$LAYER_CONFIG" -B "$OUTDIR" "${BUILD_ARGS[@]}"
 
 sleep 2
 
@@ -531,5 +624,9 @@ if [[ $BUILD_ONLY -eq 0 ]]; then
   sudo rpi-imager --cli --disable-verify "$IMAGE_FILE" "$SD_DEVICE"
   echo "SD card setup complete."
 else
-  echo "Build-only mode complete. Image artifacts are in $OUTDIR"
+  if [[ $NO_IMAGE -eq 1 ]]; then
+    echo "Build-only mode complete (--no-image): no .img; the root filesystem is in $OUTDIR/chroot-*/filesystem and the build metadata in $OUTDIR/deploy-*/"
+  else
+    echo "Build-only mode complete. Image artifacts are in $OUTDIR"
+  fi
 fi

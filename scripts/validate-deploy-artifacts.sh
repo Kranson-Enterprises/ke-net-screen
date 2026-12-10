@@ -2,12 +2,18 @@
 # validate-deploy-artifacts.sh — post-build validation of the latest build, in two phases:
 #
 #   1. Deploy artifacts: deployed.json, config.yaml.zst, manifest.zst, *.img.zst, *.sbom.zst
-#      and the IDP bundle's image.json + partition payloads.
+#      and the IDP bundle's image.json + partition payloads. With --image-only (a build with
+#      KE_DEPLOY_IMAGE_ONLY=y): deployed.json, config.yaml, manifest and a plain *.img, and
+#      no SBOM, IDP bundle or compressed file. With --no-image (ke-net-screen.sh --no-image):
+#      the same metadata and no image, SBOM, IDP bundle or compressed file.
 #   2. Rootfs contents, when the build's rootfs is still on disk: ~70 read-only checks of
 #      what the image actually contains — build integrity, SSH, accounts and privilege,
 #      file permissions, kernel/sysctl/modules, systemd units, service configuration,
 #      private configuration and leak checks. Ownership is only visible inside the rootless
-#      build namespace, so this phase re-runs the script under `podman unshare`.
+#      build namespace, so this phase re-runs the script under `podman unshare`; already
+#      root (the CI build container, whose rootfs is built in root mode), it runs directly.
+#      The checks follow the build's own settings: source or packaged Unbound from the
+#      build directory's ke-build.env, DOT_TERMINATOR from bootstrap/final.env.
 #      Comparisons against the PRIVATE build sources (private/pihole.toml,
 #      private/adlists_export.csv, .env.production) run only when those files exist;
 #      secret values are never printed — only file names and counts.
@@ -18,6 +24,8 @@
 #     --build-log FILE    also scan the build log for copy/missing-file and apt/dpkg errors
 #     --artifacts-only    phase 1 only
 #     --rootfs-only       phase 2 only
+#     --image-only        phase 1 expects the image-only deploy set (KE_DEPLOY_IMAGE_ONLY=y)
+#     --no-image          phase 1 expects the no-image deploy set (ke-net-screen.sh --no-image)
 #
 # Exit: 0 when nothing failed (warnings allowed), 1 on any failure, 2 on a usage error.
 # Phase-2 lines are PASS / WARN / FAIL, followed by a "pass / warn / fail" summary.
@@ -29,21 +37,24 @@ source "$SCRIPT_DIR/common.sh"
 
 ROOT_DIR="$(get_repo_root "${BASH_SOURCE[0]}")"
 DEPLOY_DIR_GLOB="$ROOT_DIR/ke-net-screen-build/deploy-*"
-USAGE="Usage: $0 [deploy_dir] [--rootfs DIR] [--build-log FILE] [--artifacts-only|--rootfs-only]"
+USAGE="Usage: $0 [deploy_dir] [--rootfs DIR] [--build-log FILE] [--artifacts-only|--rootfs-only] [--image-only|--no-image]"
 
-DEPLOY_ARG=""; ROOTFS=""; BUILD_LOG=""; DO_ARTIFACTS=1; DO_ROOTFS=1
+DEPLOY_ARG=""; ROOTFS=""; BUILD_LOG=""; DO_ARTIFACTS=1; DO_ROOTFS=1; IMAGE_ONLY=0; NO_IMAGE=0
 while (( $# )); do
   case "$1" in
     --rootfs)         ROOTFS=${2:?--rootfs needs a directory}; shift ;;
     --build-log)      BUILD_LOG=${2:?--build-log needs a file}; shift ;;
     --artifacts-only) DO_ROOTFS=0 ;;
     --rootfs-only)    DO_ARTIFACTS=0 ;;
-    -h|--help)        sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --image-only)     IMAGE_ONLY=1 ;;
+    --no-image)       NO_IMAGE=1 ;;
+    -h|--help)        sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)               echo "$USAGE"; exit 2 ;;
     *)                [[ -z "$DEPLOY_ARG" ]] || { echo "$USAGE"; exit 2; }; DEPLOY_ARG=$1 ;;
   esac
   shift
 done
+(( IMAGE_ONLY + NO_IMAGE < 2 )) || { echo "--image-only and --no-image exclude each other"; echo "$USAGE"; exit 2; }
 
 # ---------------------------------------------------------------- phase 2 worker
 # Runs only inside `podman unshare` (KE_VALIDATE_ROOTFS_WORKER=1, set by the driver below).
@@ -71,6 +82,21 @@ inroot() { chroot "$ROOT" "$@"; }                             # host and image a
 
 # ------------------------------------------------------------------ A. build integrity
 sec "A. Build integrity"
+# What this build was asked to make, so the checks follow the build's own settings (the CI
+# build uses the public template: packaged Unbound, DoT off). ke-net-screen.sh records the
+# Unbound mode in the build directory (ke-build.env); DOT_TERMINATOR comes from rpi-image-gen's
+# resolved config, bootstrap/final.env, read one key at a time (the file also holds the
+# password; nothing else is read or printed). Without the record (a build from before
+# 2026-12-09, or a rootfs outside a build directory) the Unbound mode is read from the image
+# and DoT is expected, as in production.
+BUILDDIR=$(cd "$ROOT/../.." 2>/dev/null && pwd)
+UMODE=$(sed -n 's/^KE_BUILD_UNBOUND=//p' "$BUILDDIR/ke-build.env" 2>/dev/null | head -1)
+if [[ "$UMODE" == source || "$UMODE" == package ]]; then UHOW="ke-build.env"
+elif (( $(inroot dpkg-divert --list 2>/dev/null | grep -c unbound) > 0 )); then UMODE=source; UHOW="no ke-build.env; the image diverts unbound"
+else UMODE=package; UHOW="no ke-build.env; the image has no unbound diversion"; fi
+DOTV=$(sed -n 's/^IGconf_ke_dot_terminator="\{0,1\}\([yn]\)"\{0,1\}$/\1/p' "$BUILDDIR/bootstrap/final.env" 2>/dev/null | head -1)
+if [[ "$DOTV" == y || "$DOTV" == n ]]; then DHOW="bootstrap/final.env"; else DOTV=y; DHOW="no bootstrap/final.env; expected as in production"; fi
+note "build settings: Unbound $UMODE ($UHOW); DOT_TERMINATOR $DOTV ($DHOW)"
 ok "Pi-hole installer present (basic-install.sh)" test -s "$ROOT/usr/local/src/pihole-installer/basic-install.sh"
 ok "first-boot runner present and executable" test -x "$ROOT/usr/local/sbin/run-pihole-firstboot.sh"
 ok "first-boot service enabled" test -L "$ROOT/etc/systemd/system/multi-user.target.wants/run-pihole-firstboot.service"
@@ -82,9 +108,16 @@ XA="$ROOT/usr/local/src/pihole/exact_allow.txt"
 if [[ ! -f "$XA" ]]; then fail "exact-allow staging file missing (usr/local/src/pihole/exact_allow.txt)"
 elif grep -qvE '^[A-Za-z0-9_.-]+$' "$XA"; then fail "exact-allow staging file holds a line that is not a plain domain name"
 else pass "exact-allow staging file: $(grep -c . "$XA") domain(s) for first boot"; fi
-for b in unbound unbound-anchor unbound-checkconf unbound-control unbound-host; do
-    ok "source-built $b installed" test -x "$ROOT/usr/sbin/$b"
-done
+if [[ $UMODE == source ]]; then
+    for b in unbound unbound-anchor unbound-checkconf unbound-control unbound-host; do
+        ok "source-built $b installed" test -x "$ROOT/usr/sbin/$b"
+    done
+else
+    for b in unbound unbound-checkconf unbound-control; do
+        ok "packaged $b installed" test -x "$ROOT/usr/sbin/$b"
+    done
+    note "packaged Unbound: unbound-anchor and unbound-host are separate Debian packages, not installed"
+fi
 UV=$(inroot /usr/sbin/unbound -V 2>/dev/null | head -1)
 if [[ "$UV" =~ ^Version\ 1\.26\. ]]; then pass "unbound runs in the image: $UV"; else fail "unbound -V unexpected: '${UV:-no output}'"; fi
 UVFULL=$(inroot /usr/sbin/unbound -V 2>/dev/null)
@@ -116,7 +149,12 @@ else
 fi
 if AUD=$(inroot dpkg --audit 2>&1) && [[ -z "$AUD" ]]; then pass "dpkg --audit: no half-installed or unconfigured packages"; else fail "dpkg --audit reports problems: $(head -2 <<<"$AUD" | tr '\n' ' ' | cut -c1-120)"; fi
 ND=$(inroot dpkg-divert --list 2>/dev/null | grep -c unbound)
-(( ND > 0 )) && pass "dpkg diversions protect the source-built unbound ($ND)" || fail "no unbound dpkg diversions"
+if [[ $UMODE == source ]]; then
+    (( ND > 0 )) && pass "dpkg diversions protect the source-built unbound ($ND)" || fail "no unbound dpkg diversions (did ke-unbsrccfg fall back to the package?)"
+else
+    (( ND == 0 )) && pass "packaged Unbound: no dpkg diversions, the Debian binaries are in place" || fail "the build asked for packaged Unbound, but the image diverts unbound ($ND)"
+    inroot dpkg -S /usr/sbin/unbound >/dev/null 2>&1 && pass "packaged Unbound: /usr/sbin/unbound belongs to a Debian package" || fail "packaged Unbound: /usr/sbin/unbound is not from a Debian package"
+fi
 if [[ -n "$BUILD_LOG" && -f "$BUILD_LOG" ]]; then
     # "cp: " only at line start or after a space: the log echoes hook source, and a bare
     # "cp: " also matches inside words like "incoming-num-tcp: " (false FAIL, 2026-11-22).
@@ -287,8 +325,17 @@ for t in dns-health-check ke-maintenance net-snapshot power-report pihole-gravit
     ok "$t.timer enabled" test -L "$ROOT/etc/systemd/system/timers.target.wants/$t.timer"
     ok "$t.service present" test -s "$ROOT/etc/systemd/system/$t.service"
 done
-ok "stunnel-cert-watch.path enabled" test -L "$ROOT/etc/systemd/system/multi-user.target.wants/stunnel-cert-watch.path"
-ok "stunnel cert guard executable" test -x "$ROOT/usr/local/sbin/stunnel-cert-guard.sh"
+if [[ $DOTV == y ]]; then
+    ok "stunnel-cert-watch.path enabled" test -L "$ROOT/etc/systemd/system/multi-user.target.wants/stunnel-cert-watch.path"
+    ok "stunnel cert guard executable" test -x "$ROOT/usr/local/sbin/stunnel-cert-guard.sh"
+else
+    # DoT off: none of its pieces may ship (first boot enables stunnel@dot when dot.conf exists).
+    DOTX=""
+    [[ -e "$ROOT/etc/stunnel/dot.conf" ]] && DOTX+="/etc/stunnel/dot.conf "
+    [[ -e "$ROOT/usr/local/sbin/stunnel-cert-guard.sh" ]] && DOTX+="stunnel-cert-guard.sh "
+    [[ -L "$ROOT/etc/systemd/system/multi-user.target.wants/stunnel-cert-watch.path" ]] && DOTX+="stunnel-cert-watch.path "
+    [[ -z "$DOTX" ]] && pass "DOT_TERMINATOR off: no stunnel DoT config, cert guard or cert watch in the image" || fail "DOT_TERMINATOR off, but the image has: $DOTX"
+fi
 DANG=$(inroot find /etc/systemd/system -xtype l ! -lname /dev/null 2>/dev/null | tr '\n' ' ')
 [[ -z "$DANG" ]] && pass "no dangling unit symlinks" || fail "dangling unit symlinks: $DANG"
 # Lesson of 2026-11-15: systemd expands %X specifiers and \${VAR} inside Exec lines.
@@ -337,21 +384,27 @@ if [[ -f "$ROOT/$UR" ]]; then
     NOUT=$(sed -n 's/^[[:space:]]*outgoing-range:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$ROOT/$UR")
     [[ -n "$NOUT" ]] || fail "$UR: no outgoing-range line"
 else
-    note "UNBOUND_OUTGOING_RANGE default: Unbound's outgoing-range 960 (no drop-in)"
+    note "UNBOUND_OUTGOING_RANGE default: no drop-in ($([[ $UMODE == source ]] && echo "Unbound's 960 in this select() build" || echo "the packaged build's own default"))"
 fi
-# Budget of this select()-loop build (daemon/unbound.c checkrlimits; 1 thread, 1 interface):
-# incoming + outgoing + 24 <= 1,024, outgoing >= 600 (above 512 queries per thread).
 UN=${NTCP:-10}; UO=${NOUT:-960}
-if (( UN >= 1 && UO >= 600 && UN + UO + 24 <= 1024 )); then
-    pass "unbound descriptor budget: incoming-num-tcp $UN + outgoing-range $UO + 24 = $((UN + UO + 24)) of 1,024 ($((1024 - UN - UO - 24)) spare)"
+if [[ $UMODE == source ]]; then
+    # Budget of this select()-loop build (daemon/unbound.c checkrlimits; 1 thread, 1 interface):
+    # incoming + outgoing + 24 <= 1,024, outgoing >= 600 (above 512 queries per thread).
+    if (( UN >= 1 && UO >= 600 && UN + UO + 24 <= 1024 )); then
+        pass "unbound descriptor budget: incoming-num-tcp $UN + outgoing-range $UO + 24 = $((UN + UO + 24)) of 1,024 ($((1024 - UN - UO - 24)) spare)"
+    else
+        fail "unbound descriptor budget broken: incoming-num-tcp $UN, outgoing-range $UO (need >= 1, >= 600, sum + 24 <= 1,024)"
+    fi
 else
-    fail "unbound descriptor budget broken: incoming-num-tcp $UN, outgoing-range $UO (need >= 1, >= 600, sum + 24 <= 1,024)"
+    note "packaged Unbound (Debian's libevent build): the select() descriptor budget does not apply"
+    UO=${NOUT:-}
 fi
 # What Unbound itself resolves from the whole config (works although the first-boot trust
-# anchor is missing in the image).
+# anchor is missing in the image). Packaged Unbound without a drop-in: its own default, noted.
 for o in incoming-num-tcp:$UN outgoing-range:$UO; do
     got=$(inroot /usr/sbin/unbound-checkconf -o "${o%%:*}" /etc/unbound/unbound.conf 2>/dev/null | tail -1 || true)
-    if [[ "$got" == "${o#*:}" ]]; then pass "unbound-checkconf -o ${o%%:*} = $got"
+    if [[ -z "${o#*:}" ]]; then note "unbound-checkconf -o ${o%%:*} = ${got:-?} (the packaged build's default; no drop-in)"
+    elif [[ "$got" == "${o#*:}" ]]; then pass "unbound-checkconf -o ${o%%:*} = $got"
     else fail "unbound-checkconf -o ${o%%:*} = '${got:-?}', expected ${o#*:}"; fi
 done
 # FTL_MAX_TCP_CONNECTIONS: a misc.dnsmasq_lines entry only when the value is not FTL's 60.
@@ -378,6 +431,7 @@ has $UC '^\s*private-address: 192\.168\.0\.0/16' && pass "DNS-rebinding protecti
 if grep -rqE '^\s*(forward-addr|forward-host):' "$ROOT/etc/unbound" 2>/dev/null; then warn "unbound has a forwarder configured (design is full recursion)"; else pass "unbound is a full recursor (no forwarders)"; fi
 if grep -rqE '^\s*control-interface:\s*(0\.0\.0\.0|::0|::$|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)' "$ROOT/etc/unbound" 2>/dev/null && ! grep -rqE '^\s*control-interface:\s*127\.' "$ROOT/etc/unbound"; then fail "unbound remote-control bound beyond loopback"; else pass "unbound remote-control not exposed beyond loopback"; fi
 SD=etc/stunnel/dot.conf
+if [[ $DOTV == y ]]; then
 ok "stunnel DoT config present" test -s "$ROOT/$SD"
 has $SD '^\s*setuid = stunnel4' && has $SD '^\s*setgid = stunnel4' && pass "stunnel drops privilege to stunnel4" || fail "stunnel privilege drop missing"
 has $SD '^\s*sslVersionMin = TLSv1\.[23]' && pass "stunnel minimum TLS 1.2+" || fail "stunnel sslVersionMin not pinned"
@@ -401,6 +455,9 @@ if has $SD '^\s*TIMEOUT(idle|close)\s*='; then
 elif [[ -s "$ROOT/$SD" ]]; then
     note "DOT_IDLE_TIMEOUT off: stunnel's default timeouts (idle 12 h; FTL ends DoT workers after 300 s)"
 fi
+else
+    note "DOT_TERMINATOR off: stunnel DoT configuration checks skipped (section F checks that none ships)"
+fi
 if [[ -e "$ROOT/etc/pihole/tls.pem" ]]; then fail "tls.pem (private key) baked into the image"; else pass "no TLS private key baked in (issued at first boot)"; fi
 KEYS=$(grep -rlE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' "$ROOT/etc" "$ROOT/usr/local" "$ROOT/root" "$ROOT/home" 2>/dev/null | grep -vE '/ssl/private/ssl-cert-snakeoil\.key$' | sed "s|$ROOT||" | tr '\n' ' ')
 [[ -z "$KEYS" ]] && pass "no private keys anywhere under /etc, /usr/local, /root, /home" || fail "private key material in the image: $KEYS"
@@ -420,6 +477,32 @@ if grep -rhE -v '^\s*(//|#)' "$ROOT/etc/apt/sources.list" "$ROOT/etc/apt/sources
 if grep -rhE '^\s*(deb|URIs:)' "$ROOT/etc/apt/sources.list" "$ROOT/etc/apt/sources.list.d" 2>/dev/null | grep -q 'http://'; then
     if grep -rqE 'Signed-By|signed-by' "$ROOT/etc/apt/sources.list" "$ROOT/etc/apt/sources.list.d" 2>/dev/null; then pass "apt sources are signature-pinned (Signed-By) — plain http transport is integrity-protected"; else warn "apt sources use http without Signed-By pinning"; fi
 else pass "apt sources use https only"; fi
+# NETWORK_IPV6_LOCAL_PREFIX (ke-netcfg): IPv6 off on the LAN link (the default), or the
+# appliance announces a unique local /64 with router lifetime 0, no DHCPv6, no DNS servers,
+# no search domains and no forwarding, and takes no address in it.
+NW=$(cd "$ROOT" && ls etc/systemd/network/01-*.network 2>/dev/null | head -1)
+if [[ -z "$NW" ]]; then fail "no etc/systemd/network/01-*.network (ke-netcfg)"
+elif has "$NW" '^IPv6SendRA=yes$'; then
+    NWP=$(sed -n 's/^Prefix=//p' "$ROOT/$NW" | head -1)
+    MISS=""
+    for k in IPv6AcceptRA=no LinkLocalAddressing=ipv6 IPv6Forwarding=no RouterLifetimeSec=0 Managed=no \
+             OtherInformation=no EmitDNS=no EmitDomains=no UplinkInterface=:none Assign=no; do
+        has "$NW" "^${k}\$" || MISS+=" $k"
+    done
+    if [[ -z "$MISS" ]] && grep -qE '^fd[0-9a-f]{2}(:[0-9a-f]{1,4}){2,3}::/64$' <<<"$NWP"; then
+        pass "IPv6 local addresses: $NW announces $NWP (router lifetime 0, no DHCPv6, no DNS, no forwarding)"
+    else fail "IPv6 local addresses: $NW is incomplete (missing:${MISS:- none}; prefix '$NWP')"; fi
+    # ke-avhicfg: IPv6 mDNS stays on for paired devices, but no reflecting between IPv4 and
+    # IPv6 on the one LAN link (avahi counts eth0.IPv4 and eth0.IPv6 as two networks).
+    if has etc/avahi/avahi-daemon.conf '^reflect-ipv=no$' && has etc/avahi/avahi-daemon.conf '^use-ipv6=yes$'; then
+        pass "avahi with IPv6 local addresses: use-ipv6=yes, reflect-ipv=no"
+    else fail "avahi with IPv6 local addresses: want use-ipv6=yes and reflect-ipv=no in etc/avahi/avahi-daemon.conf"; fi
+elif has "$NW" '^LinkLocalAddressing=no$' && has "$NW" '^IPv6AcceptRA=no$'; then
+    pass "IPv6 off on the LAN link ($NW: no link-local address, Router Advertisements ignored)"
+    RIPV=$(sed -n 's/^reflect-ipv=//p' "$REPO/etc/avahi/avahi-daemon.conf" | head -1)
+    if has etc/avahi/avahi-daemon.conf "^reflect-ipv=${RIPV}\$"; then pass "avahi reflect-ipv as in the repository (${RIPV}; inert without IPv6)"
+    else fail "avahi reflect-ipv differs from the repository although IPv6 is off"; fi
+else fail "$NW: IPv6 is neither off nor in local-prefix mode"; fi
 
 # ------------------------------------------------------------------ H. private configuration and leak checks
 sec "H. Private configuration and leaks"
@@ -466,6 +549,11 @@ if [[ -r "$ENVF" ]]; then
     XHAVE=$(grep -v '^$' "$ROOT/usr/local/src/pihole/exact_allow.txt" 2>/dev/null || true)
     if [[ "$XWANT" == "$XHAVE" ]]; then pass "image stages the private PIHOLE_EXACT_ALLOW list ($(grep -c . <<<"$XHAVE") domain(s))"
     else fail "image exact-allow list differs from .env.production PIHOLE_EXACT_ALLOW"; fi
+    # The announced IPv6 local prefix must be the private build source's NETWORK_IPV6_LOCAL_PREFIX.
+    V6WANT=$(grep -m1 -E '^NETWORK_IPV6_LOCAL_PREFIX=' "$ENVF" | sed -E "s/^NETWORK_IPV6_LOCAL_PREFIX=//; s/^['\"]//; s/['\"]$//" | tr 'A-F' 'a-f' || true)
+    V6HAVE=$(sed -n 's/^Prefix=//p' "$ROOT"/etc/systemd/network/01-*.network 2>/dev/null | head -1)
+    if [[ "$V6WANT" == "$V6HAVE" ]]; then pass "image IPv6 local prefix matches .env.production NETWORK_IPV6_LOCAL_PREFIX ($([[ -n "$V6HAVE" ]] && echo set || echo 'empty: IPv6 off'))"
+    else fail "image IPv6 local prefix differs from .env.production NETWORK_IPV6_LOCAL_PREFIX"; fi
 fi
 ENVIN=$(find "$ROOT" -xdev \( -name '.env' -o -name '.env.production' -o -name '.env.*' \) -type f 2>/dev/null | grep -vE '/(node_modules|python3?[^/]*)/' | sed "s|$ROOT||" | tr '\n' ' ')
 [[ -z "$ENVIN" ]] && pass "no .env file copied into the image" || fail ".env file(s) in the image: $ENVIN"
@@ -568,15 +656,42 @@ if (( DO_ARTIFACTS )); then
 
   echo "[check] deploy directory: $DEPLOY_DIR"
 
+  # The build's own record (ke-net-screen.sh, since 2026-12-09) says whether it made an image;
+  # a mismatch with the mode asked for here is a wrong switch, not a broken build.
+  BIMG=$(sed -n 's/^KE_BUILD_IMAGE=//p' "$(dirname "$DEPLOY_DIR")/ke-build.env" 2>/dev/null | head -1 || true)
+  if [[ "$BIMG" == n ]] && (( ! NO_IMAGE )); then
+    echo "[fail] this build made no image (ke-net-screen.sh --no-image): check it with --no-image"; exit 1
+  fi
+  if [[ "$BIMG" == y ]] && (( NO_IMAGE )); then
+    echo "[fail] this build made an image: check it without --no-image (--image-only for KE_DEPLOY_IMAGE_ONLY=y)"; exit 1
+  fi
+
   # Validate presence of core metadata emitted by the build pipeline.
   # rpi-image-gen >= v2.8.0-54 ("deploy: one basename per build") no longer places
   # image.json or the per-partition sparse images at the top level: they are the
   # payload of the IDP bundle (<image name>.idp.tar.zst), checked further down.
-  required_files=(
-    deployed.json
-    config.yaml.zst
-    manifest.zst
-  )
+  # An image-only build (KE_DEPLOY_IMAGE_ONLY=y: IGconf_deploy_compression=none, SBOM and
+  # IDP off) deploys the same metadata uncompressed and a plain image.
+  if (( IMAGE_ONLY || NO_IMAGE )); then
+    required_files=(deployed.json config.yaml manifest)
+    if ls "$DEPLOY_DIR"/*.img.zst >/dev/null 2>&1; then
+      if (( NO_IMAGE )); then
+        echo "[fail] --no-image, but this is a compressed (full) deploy set (*.img.zst):"
+        echo "       the build ran without --no-image; see the build log's [image] and [deploy] lines."
+      else
+        echo "[fail] --image-only, but this is a compressed (full) deploy set (*.img.zst):"
+        echo "       KE_DEPLOY_IMAGE_ONLY=y did not take effect; see the build log's [deploy] line."
+      fi
+      exit 1
+    fi
+  else
+    required_files=(deployed.json config.yaml.zst manifest.zst)
+    if ! ls "$DEPLOY_DIR"/*.img.zst >/dev/null 2>&1 && ls "$DEPLOY_DIR"/*.img >/dev/null 2>&1; then
+      echo "[fail] no compressed image artifact (*.img.zst) found, but a plain *.img is there:"
+      echo "       an image-only build (KE_DEPLOY_IMAGE_ONLY=y)? Check it with --image-only."
+      exit 1
+    fi
+  fi
 
   for f in "${required_files[@]}"; do
     if [[ ! -f "$DEPLOY_DIR/$f" ]]; then
@@ -584,7 +699,39 @@ if (( DO_ARTIFACTS )); then
       exit 1
     fi
   done
+fi
 
+# Then one of two sets. Image-only (--image-only): the plain image and nothing the toggle
+# should have skipped; anything extra means an override did not take effect (and the CI
+# build is not as short as intended). Otherwise the full set: .img.zst, SBOM, IDP bundle.
+if (( DO_ARTIFACTS && NO_IMAGE )); then
+  shopt -s nullglob
+  extras=("$DEPLOY_DIR"/*.img "$DEPLOY_DIR"/*.img.* "$DEPLOY_DIR"/*.sbom* "$DEPLOY_DIR"/*.idp.* "$DEPLOY_DIR"/*.zst)
+  shopt -u nullglob
+  if (( ${#extras[@]} )); then
+    echo "[fail] the no-image deploy set holds more than the build metadata: ${extras[*]##*/}"
+    echo "       --no-image did not take full effect; see the build log's [image] and [deploy] lines."
+    exit 1
+  fi
+  echo "[ok] no-image deploy set: the build metadata only; no image, SBOM, IDP bundle or compressed file"
+  ls -lh "$DEPLOY_DIR"
+elif (( DO_ARTIFACTS && IMAGE_ONLY )); then
+  shopt -s nullglob
+  images=("$DEPLOY_DIR"/*.img)
+  extras=("$DEPLOY_DIR"/*.sbom* "$DEPLOY_DIR"/*.idp.* "$DEPLOY_DIR"/*.zst)
+  shopt -u nullglob
+  if (( ${#images[@]} == 0 )) || [[ ! -s "${images[0]}" ]]; then
+    echo "[fail] no image artifact (*.img) found"
+    exit 1
+  fi
+  if (( ${#extras[@]} )); then
+    echo "[fail] the image-only deploy set holds more than the image: ${extras[*]##*/}"
+    echo "       KE_DEPLOY_IMAGE_ONLY=y did not take full effect; see the build log's [deploy] line."
+    exit 1
+  fi
+  echo "[ok] image-only deploy set: ${images[0]##*/} and the build metadata; no SBOM, IDP bundle or compressed file"
+  ls -lh "$DEPLOY_DIR"
+elif (( DO_ARTIFACTS )); then
   if ! ls "$DEPLOY_DIR"/*.img.zst >/dev/null 2>&1; then
     echo "[fail] no compressed image artifact (*.img.zst) found"
     exit 1
@@ -624,7 +771,14 @@ if (( DO_ROOTFS )); then
     if (( DO_ARTIFACTS )); then echo "[warn] no build rootfs on disk — rootfs content checks skipped"; exit 0; fi
     echo "[fail] no build rootfs found (pass --rootfs DIR)"; exit 1
   fi
-  if ! command -v podman >/dev/null 2>&1; then
+  # A rootless build's ownership is only visible inside its user namespace (podman unshare).
+  # Already root, as in the CI build container whose rootfs is built in root mode, the
+  # ownership on disk is the real one and the checks run directly.
+  if (( EUID == 0 )); then
+    RUN_AS=(env)
+  elif command -v podman >/dev/null 2>&1; then
+    RUN_AS=(podman unshare env)
+  else
     if (( DO_ARTIFACTS )); then echo "[warn] podman not installed — rootfs content checks need the rootless build namespace; skipped"; exit 0; fi
     echo "[fail] podman not installed — rootfs content checks need the rootless build namespace"; exit 1
   fi
@@ -632,9 +786,9 @@ if (( DO_ROOTFS )); then
     echo "[fail] build log not readable: $BUILD_LOG"; exit 1
   fi
   echo ""
-  echo "[check] rootfs contents: $ROOTFS${BUILD_LOG:+ (build log: $BUILD_LOG)}"
+  echo "[check] rootfs contents: $ROOTFS${BUILD_LOG:+ (build log: $BUILD_LOG)}$( (( EUID == 0 )) && echo ' (as root: no podman unshare)')"
   set +e
-  podman unshare env KE_VALIDATE_ROOTFS_WORKER=1 bash "$SCRIPT_DIR/validate-deploy-artifacts.sh" \
+  "${RUN_AS[@]}" KE_VALIDATE_ROOTFS_WORKER=1 bash "$SCRIPT_DIR/validate-deploy-artifacts.sh" \
       --rootfs "$ROOTFS" ${BUILD_LOG:+--build-log "$BUILD_LOG"}
   rc=$?
   set -e

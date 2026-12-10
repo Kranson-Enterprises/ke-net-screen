@@ -189,10 +189,24 @@ echo "[check] env template contract"
 grep -q '^PIHOLE_PASSWORD=' .env.example
 grep -q '^PIHOLE_REGEX_DENY=' .env.example
 grep -q '^PIHOLE_EXACT_ALLOW=' .env.example
+grep -q '^NETWORK_IPV6_LOCAL_PREFIX=$' .env.example   # empty by default = IPv6 off on the link
 grep -q '^UNBOUND_EXTRA_HARDENING=' .env.example
 grep -q '^DOT_TERMINATOR=' .env.example
 grep -q '^IMAGE_ROOT_PART_SIZE=' .env.example
 grep -q '^KE_FLASH_DISCARD=' .env.example
+# Deploy set: default n = the full set; y turns into the three rpi-image-gen overrides.
+grep -q '^KE_DEPLOY_IMAGE_ONLY=n$' .env.example
+grep -q 'IGconf_sbom_enable=n IGconf_image_idp_enable=n IGconf_deploy_compression=none' ke-net-screen.sh
+grep -q -- '--image-only' scripts/validate-deploy-artifacts.sh
+# No-image build (CI default): --no-image -> rpi-image-gen build -f, its overrides, and the
+# validator mode; the workflow input that turns the image back on defaults to false.
+grep -q 'IG_FLAGS=(-f)' ke-net-screen.sh
+grep -q -- '--no-image)' scripts/validate-deploy-artifacts.sh
+# The build records its Unbound mode and image intent; the validator's checks follow them.
+grep -q 'KE_BUILD_UNBOUND=' ke-net-screen.sh
+grep -q 'ke-build.env' scripts/validate-deploy-artifacts.sh
+grep -q 'IGconf_ke_dot_terminator=' scripts/validate-deploy-artifacts.sh
+python3 -c 'import sys,yaml; i=yaml.safe_load(open(".gitea/workflows/ci.yml"))[True]["workflow_dispatch"]["inputs"]; sys.exit(0 if i["build_image"]["default"] is False else 1)'
 grep -q 'dot_terminator: \$DOT_TERMINATOR' config/ke-net-screen.yaml
 grep -q '^# X-Env-Var-dot_terminator' layer/ke-00-layer.yaml
 grep -q 'stunnel@dot' layer/ke-15-piholecfg.yaml
@@ -266,7 +280,7 @@ grep -q 'UNBOUND_EXTRA_HARDENING' ke-net-screen.sh
 
 echo "[check] unbound observability drop-in + anchored config check"
 grep -q 'statistics-interval: 3600' etc/unbound/unbound.conf.d/ke-observability.conf
-grep -q 'val-log-level: 1' etc/unbound/unbound.conf.d/ke-observability.conf
+grep -q 'val-log-level: 2' etc/unbound/unbound.conf.d/ke-observability.conf
 grep -q 'ke-observability.conf' layer/ke-10-unbcfg.yaml
 grep -q 'auto-trust-anchor-file' scripts/build-unbound.sh
 grep -q 'pihole_regex_deny: \$PIHOLE_REGEX_DENY' config/ke-net-screen.yaml
@@ -275,6 +289,21 @@ grep -q 'pihole_exact_allow: \$PIHOLE_EXACT_ALLOW' config/ke-net-screen.yaml
 grep -q '^# X-Env-Var-pihole_exact_allow' layer/ke-00-layer.yaml
 grep -q 'export PIHOLE_EXACT_ALLOW=' ke-net-screen.sh
 grep -q 'import_exact_allow.py' layer/ke-15-piholecfg.yaml
+# IPv6 local addresses: wired from .env to ke-netcfg, and the announcement stays "not a
+# router, no DHCPv6, no DNS, no forwarding" (level A: DNS stays on IPv4).
+grep -q 'ipv6_local_prefix: \$NETWORK_IPV6_LOCAL_PREFIX' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-ipv6_local_prefix:' layer/ke-00-layer.yaml
+grep -q 'export NETWORK_IPV6_LOCAL_PREFIX="${NETWORK_IPV6_LOCAL_PREFIX:-}"' ke-net-screen.sh
+grep -q 'IGconf_ke_ipv6_local_prefix' layer/ke-05-netcfg.yaml
+for k in 'IPv6Forwarding=no' 'RouterLifetimeSec=0' 'Managed=no' 'OtherInformation=no' 'EmitDNS=no' 'EmitDomains=no' 'UplinkInterface=:none' 'Assign=no'; do
+  grep -qE "^[[:space:]]+${k}\$" layer/ke-05-netcfg.yaml
+done
+# With the prefix set, ke-avhicfg turns avahi's reflect-ipv off (IPv6 mDNS stays on); its sed
+# needs the repository line exactly as reflect-ipv=yes.
+grep -q 'IGconf_ke_ipv6_local_prefix' layer/ke-20-avhicfg.yaml
+grep -q 'reflect-ipv=no' layer/ke-20-avhicfg.yaml
+grep -q '^reflect-ipv=yes$' etc/avahi/avahi-daemon.conf
+grep -q '^use-ipv6=yes$' etc/avahi/avahi-daemon.conf
 
 # Since rpi-image-gen v2.8.0-88 the kernel command line is assembled from drop-ins; ours must exist
 # and carry the governor the health check asserts.

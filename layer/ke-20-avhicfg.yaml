@@ -30,6 +30,19 @@ mmdebstrap:
         -e "s/IGconf_network_interface/$INTERFACE/g" \
         -e "s/IGconf_network_domain/$DOMAIN/g" \
         "$1/etc/avahi/avahi-daemon.conf"
+      # IPv6 local addresses (NETWORK_IPV6_LOCAL_PREFIX, ke.ipv6_local_prefix): eth0 then has an
+      # IPv6 link-local address and avahi's eth0.IPv6 side comes alive. IPv6 mDNS stays on, so
+      # paired devices can use local IPv6 links, but the reflector stops copying between IPv4
+      # and IPv6 on the one LAN link (avahi counts eth0.IPv4 and eth0.IPv6 as two networks).
+      # Unset: the file stays as in the repository (reflect-ipv=yes, inert without IPv6).
+      if [ -n "${IGconf_ke_ipv6_local_prefix:-}" ]; then
+        sed -i 's/^reflect-ipv=yes$/# NETWORK_IPV6_LOCAL_PREFIX is set: no reflecting between IPv4 and IPv6 on the one LAN link.\nreflect-ipv=no/' \
+          "$1/etc/avahi/avahi-daemon.conf"
+        if ! grep -q '^reflect-ipv=no$' "$1/etc/avahi/avahi-daemon.conf"; then
+          echo "ke-avhicfg: NETWORK_IPV6_LOCAL_PREFIX is set but reflect-ipv=no could not be written" >&2
+          exit 1
+        fi
+      fi
     - |
       # Copy nsswitch from repository to keep one source of truth.
       REPO_ROOT=${SRCROOT:?SRCROOT is required}

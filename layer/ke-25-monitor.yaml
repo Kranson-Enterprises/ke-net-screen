@@ -23,8 +23,9 @@ mmdebstrap:
       # Install DNS health checker and run it once after boot, then daily.
       REPO_ROOT=${SRCROOT:?SRCROOT is required}
       install -d -m 0755 "$1/usr/local/bin"
-      cp -a "$REPO_ROOT/home/scripts/monitoring/dns-health-check.sh" "$1/usr/local/bin/dns-health-check.sh" 2>/dev/null || true
-      chmod 0755 "$1/usr/local/bin/dns-health-check.sh"
+      # install, not cp -a: root-owned 0755 whatever the checkout's owner, and a missing
+      # source stops the build instead of shipping an image without its health check.
+      install -m 0755 "$REPO_ROOT/home/scripts/monitoring/dns-health-check.sh" "$1/usr/local/bin/dns-health-check.sh"
 
       install -d -m 0755 "$1/etc/systemd/system"
       cat > "$1/etc/systemd/system/dns-health-check.service" <<'EOSVC'

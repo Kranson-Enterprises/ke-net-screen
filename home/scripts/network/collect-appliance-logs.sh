@@ -27,9 +27,9 @@
 # logins, the last health verdict, the last power "trend" and net "snapshot" records, the
 # RX dropped rate against its LAN baseline (~1.0/s of non-IP frames the stack has no
 # handler for; missed or errors > 0 would be real loss), and —
-# only when the appliance has them switched on — unbound's periodic statistics
-# (`unbound-control set_option statistics-interval: 3600`) and DNSSEC validation failures
-# (`set_option val-log-level: 1`). Absent lines produce no output, so the review stays short.
+# when the journal has them — unbound's hourly statistics and DNSSEC validation failures
+# (ke-observability.conf switches both on: statistics-interval 3600, val-log-level 2).
+# Absent lines produce no output, so the review stays short.
 #
 # Options:
 #   --dest DIR            where to write (see above)
@@ -105,7 +105,8 @@ review_journal() {
         [[ -n "$rq" ]] && echo "  unbound stats: requestlist $rq (exceeded/jostled >0 = overload)"
         local unw; unw=$(grep -oE 'unwanted replies[^,]*[0-9]+' "$j" | tail -1 || true); [[ -n "$unw" ]] && echo "  unbound stats: $unw"
     fi
-    # Optional: DNSSEC validation failures (val-log-level >= 1): "validation failure <name type class>"
+    # Optional: DNSSEC validation failures (val-log-level >= 1): "validation failure <name type class>",
+    # at level 2 followed by ": <reason> from <server> ..."; only the bracketed part is counted here.
     local nval; nval=$(cnt 'validation failure <' "$j")
     if (( nval )); then
         echo "  dnssec: $nval validation failure(s); top names:"

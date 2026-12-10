@@ -2,7 +2,9 @@
 
 This project uses a lightweight manual release process. CI is the Gitea workflow,
 `.gitea/workflows/ci.yml`, for the self-hosted runner: it validates on a push, and the
-full image build is started by hand. The GitHub workflow, whose jobs were all disabled,
+integration build is started by hand. That build makes the root filesystem and runs the
+validator's checks on it (phase 2 below); the `.img` and the full deploy set are inputs of
+the run, off by default. The GitHub workflow, whose jobs were all disabled,
 was retired on 2026-12-05.
 
 Each release cycle runs on its own feature branch. The steps below run in order, and the
@@ -112,6 +114,13 @@ Phase 1 checks the newest `ke-net-screen-build/deploy-*/` directory for:
 - The IDP bundle `<image name>.idp.tar.zst`, containing `image.json`,
   `boot.vfat.sparse` and `root.ext4.sparse`
 
+A release build keeps the full set (`KE_DEPLOY_IMAGE_ONLY=n`, the default). A build with
+`KE_DEPLOY_IMAGE_ONLY=y` (the CI default) deploys the image only; check it with
+`--image-only`, which expects `deployed.json`, `config.yaml`, `manifest` and a plain `*.img`,
+and fails on any SBOM, IDP bundle or compressed file. A `ke-net-screen.sh --build-only
+--no-image` build (the CI default) makes no image; check it with `--no-image`, which expects
+the same three metadata files and fails on any image, SBOM, IDP bundle or compressed file.
+
 Phase 2 inspects what the image actually contains, from the build's rootfs
 (`ke-net-screen-build/chroot-*/filesystem`, still on disk after a build): read-only
 checks across build integrity (installer present, source-built Unbound runs and
@@ -124,7 +133,13 @@ key, `.env` or admin password) and the home guide (`ke-menu --check`, a fully re
 README with no household data).
 It re-runs itself under `podman unshare`, because rootfs ownership is only visible
 in the rootless build namespace, and skips with a warning when the rootfs or podman
-is absent. Checks against private build sources run only when those files exist and
+is absent. Already root, as in the CI build container (a root-mode build), it runs
+directly. The checks follow the build's own settings: `ke-net-screen.sh` records in the
+build directory (`ke-build.env`) whether Unbound was built from source and whether an image
+was made, and the DoT toggle is read from rpi-image-gen's resolved `bootstrap/final.env`
+(one key; nothing else is read or printed). A packaged-Unbound build (the CI build) gets the
+package's checks instead of the source build's, and a DoT-off build is checked for having no
+stunnel pieces at all. A build from before the record falls back to what the image shows. Checks against private build sources run only when those files exist and
 never print secret values. `--artifacts-only` / `--rootfs-only` run one phase.
 
 Since rpi-image-gen v2.8.0-54 ("deploy: one basename per build, one hook per

@@ -97,7 +97,7 @@ The MIT license in this repository applies to the original ke-net-screen code an
 - **Unattended security upgrades** stay current daily; kernel/EEPROM activation is bounded by an optional operator-scheduled proving reboot (`schedule-reboot.sh`), and bootloader EEPROM updates are staged manually, never silently.
 - **Explains itself:** `~/ke-net-screen-home-README.txt` states this image's facts (build commit and date, versions, DoT, tuning, DHCP lease) and daily and after-reflash steps; `ke-menu` gives a status screen and the tools in groups. One login line names `ke-menu` (`KE_HOME_GUIDE`, default y).
 - **SBOM per build**, corrected after source-built Unbound so the recorded package data matches what actually ships.
-- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `PIHOLE_EXACT_ALLOW`, `KE_FLASH_DISCARD`, ...). One toggle defaults on by the owner's decision: `KE_HOME_GUIDE=y` (the box's own guide and menu, below).
+- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `PIHOLE_EXACT_ALLOW`, `NETWORK_IPV6_LOCAL_PREFIX`, `KE_FLASH_DISCARD`, ...). One toggle defaults on by the owner's decision: `KE_HOME_GUIDE=y` (the box's own guide and menu, below).
 
 ### Architecture
 
@@ -193,6 +193,9 @@ Use preflight mode to validate host prerequisites before any destructive actions
 ./ke-net-screen.sh --preflight
 ```
 
+This also checks the SD-card tools (`sudo fdisk parted mkfs dd lsblk rpi-imager`). On a host
+that only builds, `./ke-net-screen.sh --preflight --build-only` checks just what a build needs.
+
 Use build-only mode to generate artifacts without writing to SD card:
 
 ```bash
@@ -200,6 +203,18 @@ Use build-only mode to generate artifacts without writing to SD card:
 ```
 
 Build-only output is written under the generated build directory (for example: `ke-net-screen-build/`).
+
+`KE_DEPLOY_IMAGE_ONLY=y` in `.env` (default `n`) shortens a build that needs only the image:
+`deploy-*/` then holds a plain `.img` and the build metadata, with no SBOM, no IDP
+provisioning bundle and no compression. A release build keeps the default.
+
+`--build-only --no-image` goes one step further, as the CI build does by default: it builds
+the root filesystem (every layer and hook) and makes no `.img` (`rpi-image-gen build -f`).
+The IDP bundle requires the image, and the SBOM, the image's bill of materials, is left out
+with it, so `deploy-*/` holds the build metadata only. The build log says so in its
+`[image]` and `[deploy]` lines. Check such a build with
+`./scripts/validate-deploy-artifacts.sh --no-image`: phase 2's root filesystem checks run as
+usual.
 
 Check a finished build with `./scripts/validate-deploy-artifacts.sh`. Phase 1 checks the deploy
 artifacts (image, SBOM, manifest, IDP bundle); phase 2 runs read-only checks of what the
@@ -269,8 +284,8 @@ What the build, the validator and the release check assume of the host. `./ke-ne
 | Raspberry Pi OS or Debian 12/13 on arm64 | rpi-image-gen (its supported hosts); the validator, which runs the image's own binaries in a chroot | Other hosts need QEMU and are unsupported; the validator's chroot checks fail |
 | rpi-image-gen's packages: `sudo ./install_deps.sh` in `rpi-image-gen/` (mmdebstrap, podman, uidmap, dosfstools, ...) | rpi-image-gen | The build stops at the missing tool |
 | A subordinate ID range for the build user in `/etc/subuid` and `/etc/subgid` (Debian's `adduser` adds one) | The rootless build (mmdebstrap and `podman unshare`) | The build cannot create files owned by the image's accounts |
-| `git sudo fdisk parted mkfs dd lsblk` | `ke-net-screen.sh` in every mode (*preflight*) | Preflight stops: `Error: <tool> is not installed` |
-| `rpi-imager` | Flashing only (*preflight*); `--build-only` and `--preflight` skip it | Preflight stops |
+| `git` | `ke-net-screen.sh` in every mode (*preflight*) | Preflight stops: `Error: git is not installed` |
+| `sudo fdisk parted mkfs dd lsblk rpi-imager` | Writing the SD card (*preflight*): a run or `--preflight` without `--build-only`; `--build-only` needs none of them | Preflight stops: `Error: <tool> is not installed`, with a pointer to `--build-only` |
 | 12 GiB free (`MIN_FREE_MB=12288`) on the repository's file system | The build (*preflight*) | Preflight stops |
 | The submodules checked out (`rpi-image-gen/rpi-image-gen` executable) | The build (*preflight*) | Preflight stops: run `git submodule init && git submodule update` |
 | `PIHOLE_PASSWORD`, in the shell or `.env.production` | The build (*preflight*) | Preflight stops |
@@ -832,6 +847,15 @@ toggles the WPAD entry at run time with a domain-list backup in `~/pihole-backup
 `PIHOLE_EXACT_ALLOW` (for example `github.com`, semicolon-separated, empty by default) imports
 Pi-hole exact allow entries on first boot the same way. Use it when a blocklist starts listing a
 domain you need: the allow entry wins for that one name and the rest of the list keeps working.
+
+`NETWORK_IPV6_LOCAL_PREFIX` (a unique local /64 such as `fd12:3456:789a:1::/64`, empty by
+default) makes the appliance announce that prefix on the LAN, so devices give themselves private
+IPv6 addresses for traffic inside the house. The announcement says "not a router" and names no
+DNS server: the internet stays on IPv4, and devices keep the appliance's IPv4 address for DNS.
+Avahi keeps mDNS on IPv6, so paired devices can use local IPv6 links, but its reflector stops
+copying between IPv4 and IPv6 on the one link (`reflect-ipv=no`). Empty keeps IPv6 off on the
+link, as before. Details and the prefix generator are in
+CONFIG-OVERVIEW (IPv6 Local Addresses).
 
 Two more `.env` toggles follow the same pattern (default off; development/production enable
 them): `UNBOUND_EXTRA_HARDENING=y` compiles the source-built Unbound with fortify level 3 and

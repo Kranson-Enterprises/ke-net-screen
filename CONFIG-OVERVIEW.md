@@ -46,6 +46,46 @@ Gateway: 192.168.0.1
 DNS: 127.0.0.1 (local), 8.8.8.8, 9.9.9.9 (fallback)
 ```
 
+### IPv6 Local Addresses (optional)
+
+By default the appliance has no IPv6 address on `eth0` (`LinkLocalAddressing=no`, Router
+Advertisements ignored), and every LAN device uses its IPv4 address for DNS.
+
+`NETWORK_IPV6_LOCAL_PREFIX` in `.env` (a unique local /64, empty by default) gives LAN devices
+private IPv6 addresses for traffic inside the house, without changing DNS or the internet path.
+It flows as `ke.ipv6_local_prefix` → `IGconf_ke_ipv6_local_prefix`, and `ke-netcfg` adds
+systemd-networkd Router Advertisements to `01-eth0.network`:
+
+- `[IPv6Prefix]`: the prefix, on-link and autoconfigured, preferred 30 minutes and valid one
+  hour, so devices drop the addresses within an hour after the announcements stop.
+  `Assign=no`: the appliance takes no address in it.
+- `[IPv6SendRA]`: router lifetime 0, so devices get no IPv6 default route and keep reaching the
+  internet over IPv4. No M or O flag (no DHCPv6). `EmitDNS=no` and `EmitDomains=no`: both
+  default to yes and would otherwise fall back to an uplink's servers, so no IPv6 DNS server is
+  announced and devices keep the IPv4 DNS address that DHCP hands out.
+- `[Network]`: `LinkLocalAddressing=ipv6` (announcements are sent from the link-local address),
+  `IPv6AcceptRA=no` (the gateway's own announcements stay ignored) and `IPv6Forwarding=no`
+  (sending announcements would otherwise switch IPv6 forwarding on for the link).
+
+The build stops on a value that is not a unique local /64 (`fd` plus a 40-bit global ID and a
+subnet ID). Make a random prefix once, as RFC 4193 asks, and keep it so device addresses stay
+the same across reflashes:
+
+```bash
+printf 'fd%02x:%02x%02x:%02x%02x:1::/64\n' $(od -An -N5 -tu1 /dev/urandom)
+```
+
+With the link-local address up, the services that already listen on every IPv6 address answer
+on it too: DNS (53), DoT (853, with `DOT_TERMINATOR=y`), NTP (123) and mDNS (5353). Nothing
+announces that address to devices. SSH (`AddressFamily inet`) and the admin web server
+(`webserver.port = "80,443s"`) stay IPv4-only. Avahi's IPv6 side becomes active, so paired devices
+can use local IPv6 links, and `ke-avhicfg` writes `reflect-ipv=no` so the reflector does not copy
+mDNS between IPv4 and IPv6 on the one LAN link (see `AVAHI.md`).
+
+This does not cover an ISP that delegates a real IPv6 prefix to the gateway. The gateway would
+then announce its own prefix as a router and, most likely, its own IPv6 DNS servers, and devices
+could send lookups there instead of to the appliance.
+
 ### Time Service (NTP)
 
 - FTL serves NTP to the LAN (`ntp.ipv4`/`ntp.ipv6` active on port 123).
@@ -69,7 +109,8 @@ DNS: 127.0.0.1 (local), 8.8.8.8, 9.9.9.9 (fallback)
 - Unbound is source-built (1.26.x, hardened compile flags) and protected by local dpkg diversions so package upgrades cannot overwrite it
 - TCP Fast Open server support compiled into Unbound (opt-in `UNBOUND_ENABLE_TFO_SERVER` in `.env`); with `net.ipv4.tcp_fastopen = 3` the DNS-over-TCP fallback path accepts query-in-SYN — verified end-to-end via the kernel's `TCPFastOpenPassive` counter
 - Kernel module blacklist (`/etc/modprobe.d/ke-appliance-blacklist.conf`): Wi-Fi, camera, and unused buses disabled; display stack, fan control, power button, and under-voltage monitoring deliberately kept
-- IPv6 disabled (not in use)
+- IPv6 off on the LAN link by default; `NETWORK_IPV6_LOCAL_PREFIX` adds local IPv6 addresses for
+  devices only (no IPv6 route out, no IPv6 DNS server announced; see IPv6 Local Addresses)
 - DNS-over-HTTPS/DNS-over-TLS not used; recursive resolution handled by local Unbound
 - DNSSEC: Unbound validates (bogus answers SERVFAIL); FTL forwards the validated AD bit to clients via `proxy-dnssec` (safe: the only upstream is our own validating Unbound on loopback)
 - Rate limiting enabled for Avahi
@@ -370,7 +411,7 @@ Notes:
 
 - Pi-hole (v6): `/var/log/pihole/pihole.log` (daily, 5 kept) and `/var/log/pihole/FTL.log` + `webserver.log` (weekly, 3 kept), all by `/etc/logrotate.d/pihole`, run by `pihole-logflush.timer` and Debian's `logrotate.timer` on one shared state so each rotation happens once. The files are 0640 `pihole`; FTL's recent log is also served by the admin API (`/api/logs/ftl`), whose buffer restarts whenever FTL restarts its resolver
 - Health check: `/var/log/dns-health.log` — self-rotates at 256 KiB, one previous generation kept (~512 KiB ceiling); journald holds the primary copy (`journalctl -u dns-health-check`)
-- Network snapshot: `/var/log/net-snapshot.log` — the full hourly `nstat`/`ss` dump, self-rotates at 2 MiB (about two weeks) with one previous generation; journald carries only the one-line `snapshot ts=… udp_in=… tcp_retrans=…` record per run (since v0.3.6 the record ends `gw_up=… upstream_ok=…`: 1/0 reachability of the default gateway and 1.1.1.1, so a WAN outage is a row of zeros in hourly history) (`journalctl -u net-snapshot`), absolute counters since boot, so two records give the load or loss in between
+- Network snapshot: `/var/log/net-snapshot.log` — the full hourly `nstat`/`ss` dump, self-rotates at 2 MiB (about two weeks) with one previous generation; journald carries only the one-line `snapshot ts=… udp_in=… tcp_retrans=…` record per run (since v0.3.6 the record ends `gw_up=… upstream_ok=…`: 1/0 reachability of the default gateway and 1.1.1.1, or 9.9.9.9 when 1.1.1.1 is silent; up to three pings each and the first reply counts, so a WAN outage is a row of zeros in hourly history) (`journalctl -u net-snapshot`), absolute counters since boot, so two records give the load or loss in between
 - DoT connections: `/var/log/stunnel-dot.log` (owner stunnel4, group adm, rotated weekly
   keep-4) — per-connection accept/close lines, the only per-client attribution for
   encrypted DNS since FTL sees tunneled queries as 127.0.0.1; journald carries service

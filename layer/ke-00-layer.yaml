@@ -139,6 +139,19 @@
 # X-Env-Var-home_guide-Required: n
 # X-Env-Var-home_guide-Valid: string-or-empty
 # X-Env-Var-home_guide-Set: y
+#
+# X-Env-Var-ipv6_local_prefix:
+# X-Env-Var-ipv6_local_prefix-Desc: A unique local IPv6 /64 (fdXX:XXXX:XXXX:SSSS::/64)
+#  that the appliance announces on its LAN link (ke-netcfg, systemd-networkd Router
+#  Advertisements) so devices give themselves local IPv6 addresses. Router lifetime 0
+#  (no IPv6 route out: internet traffic stays on IPv4), no DHCPv6, no DNS servers and
+#  no search domains (DNS stays on the IPv4 address DHCP hands out); the appliance
+#  keeps a link-local address only; avahi keeps IPv6 mDNS but gets reflect-ipv=no
+#  (ke-avhicfg). Empty (the default) keeps IPv6 off on the link.
+#  Set from .env as NETWORK_IPV6_LOCAL_PREFIX via config/ke-net-screen.yaml.
+# X-Env-Var-ipv6_local_prefix-Required: n
+# X-Env-Var-ipv6_local_prefix-Valid: string-or-empty
+# X-Env-Var-ipv6_local_prefix-Set: y
 # METAEND
 mmdebstrap:
   suite: trixie
