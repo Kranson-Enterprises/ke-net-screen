@@ -1,0 +1,9 @@
+# What `git archive` leaves out. GitHub's and Gitea's "Source code" downloads are made by
+# git archive from the tag, so these paths are missing from them. They stay in every clone.
+# Patterns are anchored with a leading slash; a trailing slash would match nothing here.
+# Preview before a commit:  git archive --worktree-attributes HEAD | tar -t
+/.gitattributes                          export-ignore
+/.gitignore                              export-ignore
+/.gitea                                  export-ignore
+/.github                                 export-ignore
+/update-submodules-to-main-or-master.sh  export-ignore
