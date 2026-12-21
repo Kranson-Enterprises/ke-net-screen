@@ -325,6 +325,18 @@ for t in dns-health-check ke-maintenance net-snapshot power-report pihole-gravit
     ok "$t.timer enabled" test -L "$ROOT/etc/systemd/system/timers.target.wants/$t.timer"
     ok "$t.service present" test -s "$ROOT/etc/systemd/system/$t.service"
 done
+# RA watch (NET_RA_WATCH, default n): the tool ships either way; only y writes the settings
+# line that makes the hourly snapshot call it. The toggle is read from bootstrap/final.env.
+RAWV=$(sed -n 's/^IGconf_ke_net_ra_watch="\{0,1\}\([yn]\)"\{0,1\}$/\1/p' "$BUILDDIR/bootstrap/final.env" 2>/dev/null | head -1)
+[[ "$(stat -c '%a %U' "$ROOT/usr/local/bin/ra-watch.py" 2>/dev/null)" == "755 root" ]] && pass "ra-watch.py installed 0755 root" || fail "ra-watch.py missing, or not 0755 root"
+RAST=$(inroot /usr/local/bin/ra-watch.py --selftest 2>&1); RASTRC=$?
+if (( RASTRC == 0 )); then pass "ra-watch.py --selftest passes in the image"
+else fail "ra-watch.py --selftest failed in the image"; sed 's/^/      /' <<<"$RAST"; fi
+if [[ "${RAWV:-n}" == y ]]; then
+    has etc/default/net-snapshot '^RA_WATCH=1$' && pass "RA watch on (NET_RA_WATCH=y): /etc/default/net-snapshot holds RA_WATCH=1" || fail "NET_RA_WATCH=y but /etc/default/net-snapshot lacks the line RA_WATCH=1"
+else
+    [[ ! -e "$ROOT/etc/default/net-snapshot" ]] && pass "RA watch off (NET_RA_WATCH=n): no /etc/default/net-snapshot" || fail "NET_RA_WATCH is not y but /etc/default/net-snapshot exists"
+fi
 if [[ $DOTV == y ]]; then
     ok "stunnel-cert-watch.path enabled" test -L "$ROOT/etc/systemd/system/multi-user.target.wants/stunnel-cert-watch.path"
     ok "stunnel cert guard executable" test -x "$ROOT/usr/local/sbin/stunnel-cert-guard.sh"

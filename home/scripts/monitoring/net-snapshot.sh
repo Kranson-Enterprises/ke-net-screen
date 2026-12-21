@@ -19,6 +19,9 @@
 #         Counters are absolute since boot (nstat -a), so a week of load or loss is the
 #         difference between two records:  grep '^snapshot ' /var/log/net-snapshot.log | sed -n '1p;$p'
 #         A counter that nstat omits (zero, without -z) prints as 0.
+#         With the RA watch on (RA_WATCH=1 in /etc/default/net-snapshot; the image writes it
+#         for NET_RA_WATCH=y) the record ends ra_src= ra_def= ra_dns=: the IPv6 routers that
+#         answered one solicitation (see ra-watch.py); their details are in the log file.
 #
 # Log: /var/log/net-snapshot.log is the full record; self-rotates at 2 MiB (about two weeks
 #      of hourly runs) with one previous generation kept. Runs by a user who cannot write
@@ -38,7 +41,7 @@ while (( $# )); do
         -f|--full|full)       FULL=1 ;;
         -j|--journal-summary) JOURNAL_SUMMARY=1 ;;
         -h|--help)
-            sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *)
             echo "net-snapshot.sh: unknown argument '$1' (see --help)" >&2
@@ -116,6 +119,22 @@ if command -v ping >/dev/null 2>&1; then
 fi
 emit "--- path: gateway(${GW_IP:-?})=$GW_UP internet($UPSTREAM_VIA)=$UPSTREAM_OK ---"
 
+# Optional RA watch: which devices announce themselves as IPv6 routers on this link.
+# ra-watch.py sends one Router Solicitation and listens for 4 s; it needs root, and without
+# root or without the helper the three fields read na. Off unless the settings file holds
+# the line RA_WATCH=1 (the image writes it for NET_RA_WATCH=y); the file is read, never
+# sourced.
+CONF_FILE="${CONF_FILE:-/etc/default/net-snapshot}"   # env override is for tests only
+RA_FIELDS=""
+if grep -qx 'RA_WATCH=1' "$CONF_FILE" 2>/dev/null; then
+    RA_BIN="$(dirname "$(readlink -f "$0")")/ra-watch.py"
+    emit "--- IPv6 router advertisements (ra-watch.py: one solicitation, then 4 s) ---"
+    RA_OUT=$(timeout 20 "$RA_BIN" 2>&1 || true)
+    printf '%s\n' "$RA_OUT" | body
+    RA_FIELDS=$(grep -E '^ra_src=([0-9]+|na) ra_def=([0-9]+|na) ra_dns=([0-9]+|na)$' <<<"$RA_OUT" | tail -n 1 || true)
+    RA_FIELDS=${RA_FIELDS:-ra_src=na ra_def=na ra_dns=na}
+fi
+
 # One grep-able record per run (see header). The only line journald sees under --journal-summary.
 cnt() { local v; v=$(awk -v k="$1" '$1 == k { print $2; exit }' <<<"$NSTAT_OUT"); echo "${v:-0}"; }
 n_listen=$(grep -c . <<<"$LISTENERS" || true)
@@ -125,9 +144,9 @@ if [[ -n "$NSTAT_OUT" ]]; then
         "${TS// /T}" "$(cnt IpInReceives)" "$(cnt UdpInDatagrams)" "$(cnt UdpNoPorts)" "$(cnt UdpInErrors)" "$(cnt UdpRcvbufErrors)" \
         "$(cnt TcpPassiveOpens)" "$(cnt TcpActiveOpens)" "$(cnt TcpRetransSegs)" "$(cnt TcpExtListenDrops)" "$(cnt TcpExtListenOverflows)" \
         "$(cnt Ip6OutNoRoutes)" "$(cnt Icmp6InRouterAdvertisements)" "$n_listen" "$n_estab")
-    RECORD="$RECORD gw_up=$GW_UP upstream_ok=$UPSTREAM_OK"
+    RECORD="$RECORD gw_up=$GW_UP upstream_ok=$UPSTREAM_OK${RA_FIELDS:+ $RA_FIELDS}"
 else
-    RECORD="snapshot ts=${TS// /T} nstat=unavailable listeners=$n_listen estab=$n_estab gw_up=$GW_UP upstream_ok=$UPSTREAM_OK"
+    RECORD="snapshot ts=${TS// /T} nstat=unavailable listeners=$n_listen estab=$n_estab gw_up=$GW_UP upstream_ok=$UPSTREAM_OK${RA_FIELDS:+ $RA_FIELDS}"
 fi
 emit
 record "$RECORD"

@@ -185,6 +185,18 @@ if grep -R --line-number "pihole setpassword Ch@ngeM3" layer; then
   exit 1
 fi
 
+# RA watch (NET_RA_WATCH, default n): the toggle reaches the monitor layer, the snapshot
+# reads the settings line the layer writes, and the helper parses its sample packets.
+echo "[check] RA watch: NET_RA_WATCH contract, ra-watch.py self-test"
+grep -q '^NET_RA_WATCH=n$' .env.example
+grep -q 'net_ra_watch: \$NET_RA_WATCH' config/ke-net-screen.yaml
+grep -q '^# X-Env-Var-net_ra_watch:' layer/ke-00-layer.yaml
+grep -q 'export NET_RA_WATCH="${NET_RA_WATCH:-n}"' ke-net-screen.sh
+grep -q 'IGconf_ke_net_ra_watch' layer/ke-25-monitor.yaml
+grep -q "'RA_WATCH=1' > \"\$1/etc/default/net-snapshot\"" layer/ke-25-monitor.yaml
+grep -q "grep -qx 'RA_WATCH=1' \"\$CONF_FILE\"" home/scripts/monitoring/net-snapshot.sh
+python3 home/scripts/monitoring/ra-watch.py --selftest >/dev/null
+
 echo "[check] env template contract"
 grep -q '^PIHOLE_PASSWORD=' .env.example
 grep -q '^PIHOLE_REGEX_DENY=' .env.example

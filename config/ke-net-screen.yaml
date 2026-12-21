@@ -66,6 +66,9 @@ ke:
   # Unique local /64 announced to the LAN for local IPv6 addresses (router lifetime 0,
   # no DNS servers: DNS stays on IPv4); empty = IPv6 off on the link (ke-netcfg).
   ipv6_local_prefix: $NETWORK_IPV6_LOCAL_PREFIX
+  # y: the hourly net-snapshot asks which devices announce themselves as IPv6 routers
+  # (ra-watch.py) and its record gains ra_src/ra_def/ra_dns; n = record unchanged.
+  net_ra_watch: $NET_RA_WATCH
 
 network:
   interface: $NETWORK_INTERFACE

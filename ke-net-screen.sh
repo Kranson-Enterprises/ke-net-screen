@@ -238,6 +238,9 @@ if [[ -f "$ENV_FILE" ]]; then
   # Home guide (rendered README, ke-menu, one login line): y/n toggle from .env.
   # Default y by the owner's decision (2026-12-06): the guide ships unless turned off.
   export KE_HOME_GUIDE="${KE_HOME_GUIDE:-y}"
+  # RA watch in the hourly net-snapshot (which devices announce themselves as IPv6
+  # routers): y/n toggle from .env; default off = nothing sent, record unchanged.
+  export NET_RA_WATCH="${NET_RA_WATCH:-n}"
   set +a
 fi
 

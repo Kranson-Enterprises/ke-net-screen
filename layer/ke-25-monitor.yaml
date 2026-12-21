@@ -66,6 +66,16 @@ mmdebstrap:
       install -m 0644 "$REPO_ROOT/etc/systemd/system/net-snapshot.service" "$1/etc/systemd/system/net-snapshot.service"
       install -m 0644 "$REPO_ROOT/etc/systemd/system/net-snapshot.timer" "$1/etc/systemd/system/net-snapshot.timer"
       ln -sf "/etc/systemd/system/net-snapshot.timer" "$1/etc/systemd/system/timers.target.wants/net-snapshot.timer"
+      # RA watch: ra-watch.py lists the devices that announce themselves as IPv6 routers.
+      # The tool ships either way (run by hand: sudo ra-watch.py). NET_RA_WATCH=y
+      # (IGconf_ke_net_ra_watch) also writes the settings line that makes the hourly
+      # snapshot call it; n (the default) writes nothing and the snapshot is unchanged.
+      install -m 0755 "$REPO_ROOT/home/scripts/monitoring/ra-watch.py" "$1/usr/local/bin/ra-watch.py"
+      if [ "${IGconf_ke_net_ra_watch:-n}" = "y" ]; then
+        install -d -m 0755 "$1/etc/default"
+        printf '%s\n' '# net-snapshot.sh settings, written at build for NET_RA_WATCH=y.' 'RA_WATCH=1' > "$1/etc/default/net-snapshot"
+        chmod 0644 "$1/etc/default/net-snapshot"
+      fi
     - |
       # Install the power / thermal report (vcgencmd from raspi-utils-core, PMIC ADC) and run
       # it hourly, same shape as dns-health-check. Runs as root, so no group video needed.

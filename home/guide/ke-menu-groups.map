@@ -22,6 +22,7 @@ Checks      | read | eeprom-update.sh            | Bootloader firmware: installe
 
 Reports     | read | power-report.sh             | Power and temperature report
 Reports     | read | net-snapshot.sh             | Network counters right now
+Reports     | sudo | ra-watch.py                 | IPv6 routers announcing on the LAN, right now
 Reports     | asks | unbound-stats               | Unbound counters
 Reports     | read | unbound-journal             | Unbound's log, and its settings file on disk
 Reports     | asks | unbound-config              | Unbound's live settings, as it runs them
@@ -37,7 +38,7 @@ Pi-hole     | read | export-adlist.sh --list     | Show the blocklist backups
 Pi-hole     | read | import-adlist.sh            | What the newest backup would add back
 
 Maintenance | sudo | schedule-reboot.sh          | Set or remove the scheduled reboot
-Maintenance | sudo | ke-maintenance.sh           | Monthly maintenance, now (about an hour)
+Maintenance | sudo | ke-maintenance.sh           | Monthly maintenance, now (minutes to an hour)
 Maintenance | asks | collect-appliance-logs.sh localhost | Collect logs into ~/appliance-logs
 Maintenance | sudo | enable-cache-dump.sh        | Allow or stop cache dumps for Collect logs
 

@@ -6,7 +6,9 @@ This configuration implements a comprehensive DNS infrastructure for local netwo
 
 ### DNS Resolution Chain
 
-1. **Client Request** → **Pi-hole (port 53)** → **Unbound (port 5335)** → **Upstream DNS**
+1. **Client Request** → **Pi-hole (port 53)** → **Unbound (port 5335)** → **root, TLD and
+   authoritative servers**. Unbound resolves each name itself; no public DNS service is
+   asked on the way
 2. **Local/mDNS** → **Avahi**: the appliance's `.local` name and one published service; glibc
    `.local` lookups via `mdns4_minimal` (systemd-resolved has `MulticastDNS=no`). The reflector
    is configured but inert on a single IPv4-only interface — every option is explained in
@@ -20,7 +22,9 @@ This configuration implements a comprehensive DNS infrastructure for local netwo
 
 ### Service Ports
 
-- Pi-hole FTL: 53 (DNS), 80 (Web Interface), 67/udp (DHCP), 123/udp (NTP LAN time service)
+- Pi-hole FTL: 53 (DNS), 443 (web interface over HTTPS, the address the guides use) and 80
+  (the same interface over plain HTTP), 67/udp (DHCP), 123/udp (NTP LAN time service)
+- stunnel: 853 (DNS over TLS), only with `DOT_TERMINATOR=y`
 - Unbound: 5335 (Recursive DNS)
 - Avahi: 5353 (mDNS), plus four random-port UDP sockets held by the reflector and wide-area
   settings ([AVAHI.md](AVAHI.md#sockets-avahi-holds))
@@ -248,13 +252,13 @@ These are design choices, not omissions; revisit them only with measurements.
 | Timer | Schedule | Purpose |
 | --- | --- | --- |
 | `dns-health-check.timer` | 2 min after boot, then every 23 h (rotating hour) | Full stack health + observability snapshot |
-| `net-snapshot.timer` | 5 min after boot, then hourly | Kernel network counters (`nstat`) + socket summary/listeners (`ss`) to `/var/log/net-snapshot.log`; one `snapshot …` record per run in journald |
+| `net-snapshot.timer` | 5 min after boot, then hourly | Kernel network counters (`nstat`) + socket summary/listeners (`ss`) to `/var/log/net-snapshot.log`; one `snapshot …` record per run in journald. With `NET_RA_WATCH=y` each run also asks which devices announce themselves as IPv6 routers (`ra-watch.py`) |
 | `power-report.timer` | 5 min after boot, then hourly | Throttle flags, PMIC rail power, temperatures, energy forecast to `/var/log/power-report.log`; one `trend …` record per run in journald |
 | `ke-maintenance.timer` | monthly, 1st 03:40 (+ random ≤20 min) | Read-only device maintenance: full-card read scrub, SQLite `quick_check` on the Pi-hole databases, `journalctl --verify`, Teleporter config backup (keep 6) to `/var/lib/ke-maintenance`; one `maintenance …` record per run in journald |
-| `pihole-gravity.timer` | Sun 03:00 + up to 90 min jitter, `Persistent=true` | Weekly blocklist refresh; always finishes before the bi-weekly 05:10 reboot (a run cut by a reboot is not retried that week, since the trigger already happened) |
+| `pihole-gravity.timer` | Sun 03:00 + up to 90 min jitter, `Persistent=true` | Weekly blocklist refresh; always finishes before a scheduled 05:10 reboot (a run cut by a reboot is not retried that week, since the trigger already happened) |
 | `pihole-logflush.timer` | Daily 00:10 + 30 min jitter | Rotates the Pi-hole logs with `logrotate /etc/logrotate.d/pihole` (no `--force`), sharing logrotate's state with `logrotate.timer` |
 | `logrotate.timer` (Debian) | Daily 00:00 + up to 1 h | Runs every `/etc/logrotate.d/*`, which since Pi-hole v6.6 includes `pihole`; whichever of the two timers fires first rotates, the other sees today's date and skips |
-| `ke-scheduled-reboot.timer` | Sun 05:10, reboots in even ISO weeks only (bi-weekly), `Persistent=false` | Proving reboot that also activates pending kernel/library updates; one `ke-scheduled-reboot` journal line per Sunday (reboot or skip). Set up or removed with `schedule-reboot.sh` |
+| `ke-scheduled-reboot.timer` | Not on a new card: set up or removed with `schedule-reboot.sh`. Then 05:10 at the cadence chosen, weekly (Sunday) to yearly; bi-weekly fires every Sunday and reboots in even ISO weeks only. `Persistent=false` | Proving reboot that also activates pending kernel/library updates; one `ke-scheduled-reboot` journal line per run (reboot, or skip in an odd bi-weekly week) |
 
 The two Pi-hole timers were added after a build whose unattended installer
 left no working `/etc/cron.d/pihole` (12 days of runtime with zero cron
@@ -400,7 +404,7 @@ Notes:
 ### Common Issues
 
 1. **DNS not resolving**: Check service status and port conflicts
-2. **Slow resolution**: Verify upstream DNS servers
+2. **Slow resolution**: Unbound asks the root, TLD and authoritative servers itself, so there is no upstream server to check. Look at the health check's recursion and cache lines, and at `gw_up=` and `upstream_ok=` in the hourly `snapshot` record for the path out
 3. **Local domains not working**: Check Avahi configuration and mDNS setup
 4. **Pi-hole not blocking**: Update blocklists and check configuration
 5. **Intermittent client connectivity**: Ensure only one DHCP server is active (Pi-hole OR router)
@@ -411,7 +415,7 @@ Notes:
 
 - Pi-hole (v6): `/var/log/pihole/pihole.log` (daily, 5 kept) and `/var/log/pihole/FTL.log` + `webserver.log` (weekly, 3 kept), all by `/etc/logrotate.d/pihole`, run by `pihole-logflush.timer` and Debian's `logrotate.timer` on one shared state so each rotation happens once. The files are 0640 `pihole`; FTL's recent log is also served by the admin API (`/api/logs/ftl`), whose buffer restarts whenever FTL restarts its resolver
 - Health check: `/var/log/dns-health.log` — self-rotates at 256 KiB, one previous generation kept (~512 KiB ceiling); journald holds the primary copy (`journalctl -u dns-health-check`)
-- Network snapshot: `/var/log/net-snapshot.log` — the full hourly `nstat`/`ss` dump, self-rotates at 2 MiB (about two weeks) with one previous generation; journald carries only the one-line `snapshot ts=… udp_in=… tcp_retrans=…` record per run (since v0.3.6 the record ends `gw_up=… upstream_ok=…`: 1/0 reachability of the default gateway and 1.1.1.1, or 9.9.9.9 when 1.1.1.1 is silent; up to three pings each and the first reply counts, so a WAN outage is a row of zeros in hourly history) (`journalctl -u net-snapshot`), absolute counters since boot, so two records give the load or loss in between
+- Network snapshot: `/var/log/net-snapshot.log` — the full hourly `nstat`/`ss` dump, self-rotates at 2 MiB (about two weeks) with one previous generation; journald carries only the one-line `snapshot ts=… udp_in=… tcp_retrans=…` record per run (since v0.3.6 the record ends `gw_up=… upstream_ok=…`: 1/0 reachability of the default gateway and 1.1.1.1, or 9.9.9.9 when 1.1.1.1 is silent; up to three pings each and the first reply counts, so a WAN outage is a row of zeros in hourly history) (`journalctl -u net-snapshot`), absolute counters since boot, so two records give the load or loss in between; with `NET_RA_WATCH=y` (or the line `RA_WATCH=1` in `/etc/default/net-snapshot`) each run also sends one Router Solicitation through `ra-watch.py`, lists the IPv6 routers that answer in this file (`ra sender=…` lines: router lifetime, prefixes, DNS servers) and ends the record with the counts `ra_src= ra_def= ra_dns=`
 - DoT connections: `/var/log/stunnel-dot.log` (owner stunnel4, group adm, rotated weekly
   keep-4) — per-connection accept/close lines, the only per-client attribution for
   encrypted DNS since FTL sees tunneled queries as 127.0.0.1; journald carries service
@@ -421,7 +425,6 @@ Notes:
 - Unbound: `journalctl -u unbound` (file logging disabled: `verbosity: 0`, no `logfile` configured)
 - Avahi: `journalctl -u avahi-daemon`
 - systemd-resolved: `journalctl -u systemd-resolved`
-- journald itself is size-capped by its defaults (persistent storage, ~10% of the filesystem)
 
 ### Adlist Export and Import
 

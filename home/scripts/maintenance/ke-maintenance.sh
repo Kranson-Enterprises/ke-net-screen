@@ -12,12 +12,17 @@
 # Usage:
 #   sudo ./ke-maintenance.sh                    # full run, report to terminal + log
 #   sudo ./ke-maintenance.sh --journal-summary  # body to the log only; print one "maintenance" record
-#   sudo ./ke-maintenance.sh --no-scrub         # skip the ~1 h surface read (tests)
+#   sudo ./ke-maintenance.sh --no-scrub         # skip the surface read (tests)
 #   ./ke-maintenance.sh --help
+#
+# The surface read prints nothing until it ends: minutes on a fast card, up to an hour on
+# a slow one. Ctrl+C stops the read only; the other three tasks still run.
 #
 # Record: maintenance ts=<ISO> scrub_mib= scrub_s= scrub_err= db_gravity= db_ftl=
 #         journal_fail= teleporter= kept=
-#         (value "skip" = task not run / tool unavailable; FAIL = task found a problem)
+#         (value "skip" = task not run / tool unavailable; FAIL = task found a problem;
+#          scrub_err=interrupted = the read was stopped before the end, and scrub_mib is
+#          then what was read, not the card's size)
 #
 # Log: /var/log/ke-maintenance.log, self-rotates at 2 MiB with one previous generation.
 set -euo pipefail
@@ -27,7 +32,7 @@ while (( $# )); do
     case "$1" in
         -j|--journal-summary) JOURNAL_SUMMARY=1 ;;
         --no-scrub)           DO_SCRUB=0 ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "ke-maintenance.sh: unknown argument '$1' (see --help)" >&2; exit 2 ;;
     esac
     shift
@@ -58,15 +63,26 @@ if (( DO_SCRUB )); then
     PK=$(lsblk -no pkname "$ROOT_SRC" 2>/dev/null | head -1 || true)
     if [[ -n "$PK" && -r "/dev/$PK" ]]; then
         ERR_BEFORE=$(dmesg 2>/dev/null | grep -ciE 'mmc[0-9]+:.*(error|fail)|blk_update_request.*I/O error' || true)
-        emit "--- read-scrub of /dev/$PK (nice/idle; ~1 h on this card) ---"
-        T0=$SECONDS
-        if nice -n19 ionice -c3 dd if="/dev/$PK" of=/dev/null bs=4M iflag=direct 2> >(tail -1 | body); then
-            SCRUB_ERR=0
-        else
-            SCRUB_ERR=FAIL
-        fi
+        CARD_MIB=$(( $(blockdev --getsize64 "/dev/$PK" 2>/dev/null || echo 0) / 1048576 ))
+        emit "--- read-scrub of /dev/$PK ($CARD_MIB MiB, nice/idle) ---"
+        emit "    Nothing prints until the read ends: minutes on a fast card, up to an hour on a"
+        emit "    slow one. Ctrl+C stops the read only; the other checks still run."
+        RD_BEFORE=$(awk '{print $3}' "/sys/block/$PK/stat" 2>/dev/null || echo 0)
+        T0=$SECONDS; DD_RC=0
+        trap : INT      # an interrupt ends the read, not the run: the record is still written
+        nice -n19 ionice -c3 dd if="/dev/$PK" of=/dev/null bs=4M iflag=direct \
+            2> >(trap '' INT; tail -1 | body) || DD_RC=$?
+        trap - INT
         SCRUB_S=$(( SECONDS - T0 ))
-        SCRUB_MIB=$(( $(blockdev --getsize64 "/dev/$PK" 2>/dev/null || echo 0) / 1048576 ))
+        if (( DD_RC == 0 )); then
+            SCRUB_ERR=0; SCRUB_MIB=$CARD_MIB
+        else
+            # dd ended by a signal (128+n) was stopped; any other status is a failed read
+            if (( DD_RC > 128 )); then SCRUB_ERR=interrupted; else SCRUB_ERR=FAIL; fi
+            RD_AFTER=$(awk '{print $3}' "/sys/block/$PK/stat" 2>/dev/null || echo 0)
+            SCRUB_MIB=$(( (RD_AFTER - RD_BEFORE) / 2048 ))
+            emit "read-scrub $SCRUB_ERR after $SCRUB_S s, about $SCRUB_MIB of $CARD_MIB MiB read"
+        fi
         ERR_AFTER=$(dmesg 2>/dev/null | grep -ciE 'mmc[0-9]+:.*(error|fail)|blk_update_request.*I/O error' || true)
         if [[ "$SCRUB_ERR" == "0" ]] && (( ERR_AFTER > ERR_BEFORE )); then
             SCRUB_ERR=$(( ERR_AFTER - ERR_BEFORE ))

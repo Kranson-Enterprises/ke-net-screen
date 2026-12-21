@@ -80,9 +80,9 @@ THIS IMAGE
   Built from        ke-net-screen @@IMAGE_COMMIT@@, on @@BUILD_DATE@@
   System            @@DEBIAN@@
   Name, address     @@HOSTNAME@@, @@ADDRESS@@
-  Pi-hole           installer @@PIHOLE_CORE@@. FTL and the web interface
-                    are the newest release on the day of first boot;
-                    pihole -v shows them.
+  Pi-hole           installer @@PIHOLE_CORE@@. Pi-hole itself (core, FTL
+                    and the web interface) is the newest release on the
+                    day of first boot; pihole -v shows the versions.
   Unbound           @@UNBOUND_VERSION@@
   Settings          Unbound: @@UNBOUND_TCP@@
                     Pi-hole: @@FTL_TCP@@

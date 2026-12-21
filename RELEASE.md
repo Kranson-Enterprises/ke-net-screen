@@ -26,6 +26,43 @@ order is the point: a failure at any step leaves nothing published, no tag and n
 | 11. Push and publish | remote | the maintainer publishes |
 | 12. Verify and close out | remote | the published release is what was built |
 
+## Maintenance Releases (v1.0.x)
+
+Since v1.0.0 the repository is in maintenance. A release carries an upstream update or a bug
+fix, and nothing else: no new features and no new `.env` toggles. Each one is a patch
+release (v1.0.1, v1.0.2, ...) and runs every step below, the card trial included.
+
+**What starts one.** A defect found on a running appliance, or the upstream check:
+
+```bash
+for m in rpi-image-gen vendors/pi-hole vendors/unbound; do git -C "$m" fetch --tags -q origin; done
+git -C rpi-image-gen describe --tags HEAD      # the pin follows release tags, not master
+git -C vendors/pi-hole describe --tags HEAD    # compare with the newest pi-hole, FTL and web releases
+git -C vendors/unbound rev-list --count HEAD..origin/master
+apt-cache policy unbound                       # Debian's package, for builds without --source-unbound
+```
+
+A fetch moves no pin. Run the check on a regular schedule and after any upstream security
+announcement.
+
+**What each pin decides.**
+
+- `vendors/unbound`: the source that `--source-unbound` compiles. A security fix reaches an
+  image only when this pin moves.
+- `vendors/pi-hole`: the installer the image carries. First boot installs the newest
+  Pi-hole core, FTL and web released on that day, whatever the pin says. Moving the pin
+  keeps the installer in step with what it installs, so only the card trial (step 5) proves
+  a Pi-hole update.
+- `rpi-image-gen`: the image builder, at its latest release tag.
+
+**How one runs.**
+
+1. Create the cycle branch from `main`.
+2. Move the pin or make the fix, run a build with the release settings (steps 2 and 4), and
+   commit the change only when that build passes.
+3. Run steps 1 to 12. The release notes say which upstream versions and advisories the
+   release covers, and what changes for someone who upgrades.
+
 ## One-Shot Local Preparation
 
 Steps 1, 2 and 4 in one command (checks, build-only, artifact validation):

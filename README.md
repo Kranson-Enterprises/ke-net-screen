@@ -2,6 +2,11 @@
 
 Raspberry Pi 5 Image Builder for Home DNS
 
+**Status: v1.0.0, in maintenance.** The feature set is complete. Releases from here are
+v1.0.x: each brings upstream updates (Debian, Pi-hole, Unbound, rpi-image-gen) or a bug fix,
+with the same build, validation and card trial as every release before it. The latest tag is
+the supported one; see [Releases](#releases) and [SECURITY.md](SECURITY.md).
+
 **NOTICE:** These instructions reconfigure your home network, and you are responsible for it. If it goes wrong you may need to reset or reboot your Internet Service Provider (ISP) modem — everything here is fixable, but plan for patience: this repository was made simple over the course of multiple weekends of network up-and-down exercises.
 
 Expect browsing habits to change once filtering is live — some search results need a second look to reach the direct link instead of one parlayed through an advertiser. Prove success through the validation and testing sections rather than assuming it.
@@ -97,7 +102,7 @@ The MIT license in this repository applies to the original ke-net-screen code an
 - **Unattended security upgrades** stay current daily; kernel/EEPROM activation is bounded by an optional operator-scheduled proving reboot (`schedule-reboot.sh`), and bootloader EEPROM updates are staged manually, never silently.
 - **Explains itself:** `~/ke-net-screen-home-README.txt` states this image's facts (build commit and date, versions, DoT, tuning, DHCP lease) and daily and after-reflash steps; `ke-menu` gives a status screen and the tools in groups. One login line names `ke-menu` (`KE_HOME_GUIDE`, default y).
 - **SBOM per build**, corrected after source-built Unbound so the recorded package data matches what actually ships.
-- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `PIHOLE_EXACT_ALLOW`, `NETWORK_IPV6_LOCAL_PREFIX`, `KE_FLASH_DISCARD`, ...). One toggle defaults on by the owner's decision: `KE_HOME_GUIDE=y` (the box's own guide and menu, below).
+- **Experiments are opt-in:** features arrive as `.env` toggles that default to current behavior (`DOT_TERMINATOR`, `DOT_TLS_HARDENING`, `UNBOUND_EXTRA_HARDENING`, `UNBOUND_INCOMING_NUM_TCP`, `UNBOUND_OUTGOING_RANGE`, `FTL_MAX_TCP_CONNECTIONS`, `DOT_IDLE_TIMEOUT`, `SYSCTL_HARDENING`, `SYSCTL_NO_TIOCSTI`, `SYSCTL_NO_LDISC_AUTOLOAD`, `SYSCTL_NO_IO_URING`, `PIHOLE_REGEX_DENY`, `PIHOLE_EXACT_ALLOW`, `NETWORK_IPV6_LOCAL_PREFIX`, `NET_RA_WATCH`, `KE_FLASH_DISCARD`, ...). One toggle defaults on by the owner's decision: `KE_HOME_GUIDE=y` (the box's own guide and menu, below).
 
 ### Architecture
 
@@ -288,7 +293,7 @@ What the build, the validator and the release check assume of the host. `./ke-ne
 | `sudo fdisk parted mkfs dd lsblk rpi-imager` | Writing the SD card (*preflight*): a run or `--preflight` without `--build-only`; `--build-only` needs none of them | Preflight stops: `Error: <tool> is not installed`, with a pointer to `--build-only` |
 | 12 GiB free (`MIN_FREE_MB=12288`) on the repository's file system | The build (*preflight*) | Preflight stops |
 | The submodules checked out (`rpi-image-gen/rpi-image-gen` executable) | The build (*preflight*) | Preflight stops: run `git submodule init && git submodule update` |
-| `PIHOLE_PASSWORD`, in the shell or `.env.production` | The build (*preflight*) | Preflight stops |
+| `PIHOLE_PASSWORD`, in `.env` or the shell | The build (*preflight*) | Preflight stops |
 | `deb.debian.org` resolves | The build fetches every package | Preflight only warns; the build then fails |
 | `gcc make libssl-dev libexpat1-dev` | `--source-unbound` (`scripts/build-unbound.sh`) | `build-unbound.sh` stops and names the package |
 | `podman` | The validator's rootfs checks; removing build-owned files | After a build the rootfs checks are skipped with a warning; removal falls back to `sudo rm` |
@@ -487,9 +492,9 @@ The `PIHOLE_PASSWORD` environment variable is required for the build. It can be 
    - This method keeps sensitive values out of shell history.
 
 2. **From command line** (if `.env` is not present or does not define `PIHOLE_PASSWORD`):
-   - To avoid saving the password to shell history, prefix the command with a space:
+   - To keep the password out of the shell history, type a space before the command:
    - `PIHOLE_PASSWORD=Chang3M@! ./ke-net-screen.sh`
-   - The .bashrc `HISTIGNORE=ignoreboth` default rule excludes commands starting with a space from history.
+   - Debian's default `.bashrc` sets `HISTCONTROL=ignoreboth`, which keeps commands that start with a space out of the history.
 
 **Password Requirements:**
 
@@ -667,9 +672,11 @@ The first-boot will take 2-5 minutes to actually complete. You will be able to l
 
 You can have more than one DNS server on your network. It typically will not break your environment.
 
-- cat /etc/os-release
-- sudo pihole -up
-- sudo pihole -g
+- `cat /etc/os-release`: the Debian release the image runs.
+- `pihole -v`: the Pi-hole core, FTL and web versions. First boot installs the newest release
+  of that day, so a new card needs no `sudo pihole -up`. How fixes reach a running appliance
+  later is in [SECURITY.md](SECURITY.md#supported-versions).
+- `sudo pihole -g`: refresh the blocklists now; otherwise the weekly timer does it.
 
 ### System Checks
 
@@ -857,6 +864,20 @@ copying between IPv4 and IPv6 on the one link (`reflect-ipv=no`). Empty keeps IP
 link, as before. Details and the prefix generator are in
 CONFIG-OVERVIEW (IPv6 Local Addresses).
 
+`NET_RA_WATCH` (y/n, default n) makes the hourly `net-snapshot` ask which devices announce
+themselves as IPv6 routers. On a home LAN any device can do that, and can name itself as the
+IPv6 DNS server too; phones and computers then prefer it, and most home switches cannot filter
+it. With y, `ra-watch.py` sends one Router Solicitation, listens for 4 seconds, and the snapshot
+record ends with `ra_src=` (senders heard), `ra_def=` (senders offering a default route) and
+`ra_dns=` (senders announcing a DNS server); each sender's details are in
+`/var/log/net-snapshot.log`, and the log collector's review shows the highest counts. The tool
+counts and lists, it does not judge or block: a gateway without IPv6 service and this appliance
+with `NETWORK_IPV6_LOCAL_PREFIX` both announce "not a router, no DNS server", so `ra_def=0` and
+`ra_dns=0` is the quiet state, and a value above 0 means some device now offers the LAN an IPv6
+route or DNS server. It cannot hear a sender that answers only chosen devices, or DHCPv6. The
+tool ships either way: `sudo ra-watch.py` (also in `ke-menu`) shows the senders now, and a
+running box is switched on with the line `RA_WATCH=1` in `/etc/default/net-snapshot`.
+
 Two more `.env` toggles follow the same pattern (default off; development/production enable
 them): `UNBOUND_EXTRA_HARDENING=y` compiles the source-built Unbound with fortify level 3 and
 stack-clash protection (toolchain-probed; the build stops rather than silently shipping
@@ -928,10 +949,12 @@ vulnerability reporting on the repository (Security tab), per [SECURITY.md](SECU
 
 ## Releases
 
-Versioned releases are tagged (`v0.x.y`) with release notes on the GitHub Releases page. Each
-release cycle is developed on a feature branch, verified with a full build and an on-device
-trial, then squash-merged. [RELEASE.md](RELEASE.md) documents the local preparation flow
-(`scripts/release-local.sh`: checks, build-only, artifact validation) and the checklist.
+Versioned releases are tagged with release notes on the GitHub Releases page. v1.0.0 closed
+the feature work of the v0.x releases; the project is now in maintenance, and each v1.0.x
+release brings upstream updates or a bug fix. Every release is developed on its own branch,
+verified with a full build and an on-device trial, then squash-merged. [RELEASE.md](RELEASE.md)
+documents the local preparation flow (`scripts/release-local.sh`: checks, build-only,
+artifact validation), the checklist and how a maintenance release runs.
 
 ## Development Notes
 
@@ -1023,7 +1046,7 @@ You could use Docker/Podman to build images, but you would still need to convert
 
 ### V2 RPI-IMAGE-GEN CLI
 
-Current output of the pinned submodule (v2.9.0); `rpi-image-gen <cmd> -h` gives
+Current output of the pinned submodule (v2.10.0); `rpi-image-gen <cmd> -h` gives
 command-specific help, and `rpi-image-gen docs` serves the full project documentation
 locally:
 

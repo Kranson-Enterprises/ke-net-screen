@@ -152,6 +152,18 @@
 # X-Env-Var-ipv6_local_prefix-Required: n
 # X-Env-Var-ipv6_local_prefix-Valid: string-or-empty
 # X-Env-Var-ipv6_local_prefix-Set: y
+#
+# X-Env-Var-net_ra_watch:
+# X-Env-Var-net_ra_watch-Desc: y makes the hourly net-snapshot (ke-monitor) call
+#  ra-watch.py: one Router Solicitation, 4 s of listening, and three fields at the end
+#  of the snapshot record: ra_src (IPv6 routers heard), ra_def (those offering a
+#  default route), ra_dns (those announcing a DNS server). The appliance keeps
+#  ignoring Router Advertisements. n (the default) sends nothing and leaves the record
+#  unchanged; the tool is installed either way.
+#  Set from .env as NET_RA_WATCH via config/ke-net-screen.yaml.
+# X-Env-Var-net_ra_watch-Required: n
+# X-Env-Var-net_ra_watch-Valid: string-or-empty
+# X-Env-Var-net_ra_watch-Set: y
 # METAEND
 mmdebstrap:
   suite: trixie

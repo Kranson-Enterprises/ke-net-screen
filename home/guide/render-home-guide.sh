@@ -104,11 +104,12 @@ if [[ $(toml_dhcp active) == true ]]; then
     LEASE=$(toml_dhcp leaseTime)
     V[DHCP_LINE]="on: Pi-hole gives each device its address; a lease lasts${NL}${IND13}$(lease_words "$LEASE")."
     case $LEASE in
-        infinite) MOVE="Devices${NL}${IND5}move to the router when they are restarted." ;;
-        '')       MOVE="Devices${NL}${IND5}move to the router within one lease, or at once when restarted." ;;
-        *)        MOVE="Devices${NL}${IND5}move to the router within $(lease_words "$LEASE"), or at once when restarted." ;;
+        infinite) MOVE="Devices move to the router when${NL}${IND5}they are restarted." ;;
+        '')       MOVE="Devices move to the router within${NL}${IND5}one lease, or at once when restarted." ;;
+        *)        MOVE="Devices move to the router within${NL}${IND5}$(lease_words "$LEASE"), or at once when restarted." ;;
     esac
-    V[WITHOUT_BOX]="in the internet router's${NL}${IND5}settings, turn its own DHCP back on, then unplug this box. $MOVE"
+    # Both settings: the cutover pointed the router's DNS at this box as well as handing it DHCP.
+    V[WITHOUT_BOX]="in the internet router's${NL}${IND5}settings, turn its own DHCP back on and set its DNS server back to${NL}${IND5}automatic, then unplug this box. $MOVE"
 else
     V[DHCP_LINE]="off on this box: another device, usually the router, gives${NL}${IND13}out the addresses."
     V[WITHOUT_BOX]="in the internet router's${NL}${IND5}settings, set the DNS server back to automatic, then unplug this${NL}${IND5}box. Devices follow at their next renewal, or when restarted."

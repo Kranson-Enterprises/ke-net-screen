@@ -23,5 +23,20 @@ show a documented trade-off is more dangerous than stated are very welcome.
 
 ## Supported Versions
 
-The latest tagged release is supported. Older tags receive no backports; upgrading is a
-rebuild and reflash with your existing `.env`.
+| Version | Supported |
+| --- | --- |
+| v1.0.x, the latest tag | yes |
+| older v1.0.x tags and all v0.x tags | no |
+
+The project is in maintenance: a v1.0.x release brings security and upstream updates or a
+bug fix. Older tags receive no backports; upgrading is a rebuild and reflash with your
+existing `.env`.
+
+How a fix reaches a running appliance depends on where it comes from:
+
+- **Debian packages:** unattended upgrades install Debian security and stable updates daily.
+- **Pi-hole (core, FTL, web):** installed at first boot, at the newest release of that day.
+  A running appliance keeps those versions until it is reflashed or updated with Pi-hole's
+  own `pihole -up`.
+- **Source-built Unbound:** fixed at the pinned commit of the release that built the image.
+  A newer Unbound comes with a newer release and a reflash.

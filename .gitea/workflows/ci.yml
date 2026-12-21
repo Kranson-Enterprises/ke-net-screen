@@ -2,8 +2,7 @@
 # .gitea/workflows/ once it exists, and GitHub never reads .gitea/, so there is no
 # .github/workflows/ any more. The jobs suit the self-hosted runner: container jobs on native
 # arm64, no host mounts, and privileged (rootless) only for the manual integration build.
-# Path filters: revisit when fleet folders are added (owner, 2026-12-09); scripts/, home/ and
-# vendors/ changes start no run today.
+# Path filters: scripts/, home/ and vendors/ changes start no run today.
 name: ke-net-screen-ci
 
 on:

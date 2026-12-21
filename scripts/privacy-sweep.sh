@@ -18,8 +18,10 @@
 #   scripts/privacy-sweep.sh --files F...    whole files (every line counts as added)
 #   scripts/privacy-sweep.sh --all           every tracked file, whole
 #   scripts/privacy-sweep.sh --message FILE  a commit message (also checks mentions)
-#   scripts/privacy-sweep.sh --ollama ...    also hand the files to the ke-business local-model
-#                                            scan, when that workspace is next to this one
+#   scripts/privacy-sweep.sh --scan ...      also hand the files to a scanner of your own: the
+#                                            executable named by PRIVACY_SWEEP_SCANNER (default
+#                                            private/privacy-scan.sh, not tracked). It gets the
+#                                            files' absolute paths; a non-zero exit is a finding
 #
 # Known false positives are listed in scripts/privacy-sweep.allow (tracked): a finding is
 # dropped when its file matches the entry's path glob and its line matches the entry's
@@ -37,7 +39,7 @@ MAC_RE='(^|[^0-9A-Fa-f:])([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}([^0-9A-Fa-f:]|$)'
 LAN_RE='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
 MENTION_RE='(^|[^`[:alnum:]_./-])@[A-Za-z][A-Za-z0-9-]*'
 
-MODE=staged; OLLAMA=0; RANGE=""; MSGFILE=""; declare -a FILES=()
+MODE=staged; EXTRA_SCAN=0; RANGE=""; MSGFILE=""; declare -a FILES=()
 while (( $# )); do
     case $1 in
         --staged) MODE=staged ;;
@@ -45,8 +47,8 @@ while (( $# )); do
         --files)  MODE=files; shift; FILES=("$@"); break ;;
         --all)    MODE=files; mapfile -t FILES < <(git ls-files) ;;
         --message) MODE=message; MSGFILE=${2:?--message needs a file}; shift ;;
-        --ollama) OLLAMA=1 ;;
-        -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --scan)   EXTRA_SCAN=1 ;;
+        -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "privacy-sweep: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -126,16 +128,16 @@ N=0; (( RC )) && N=$(grep -c '^FLAG ' <<<"$REPORT")
 
 [[ $NAMES_FILE != /dev/null ]] || echo "note: no $NAMES, so host and device names were not checked"
 
-if (( OLLAMA )); then
-    KB=$(cd "$ROOT/.." && pwd)/ke-business
-    SCAN=agents/bobkranson/scripts/ollama-mcp-server.mjs
-    if [[ -f $KB/$SCAN && $MODE == files ]]; then
-        abs=(); for f in "${FILES[@]}"; do abs+=("$ROOT/$f"); done
-        (cd "$KB" && node "$SCAN" --scan "${abs[@]}") || N=$((N + 1))
-    elif [[ -f $KB/$SCAN ]]; then
-        echo "note: --ollama scans whole files: use it with --files or --all"
+if (( EXTRA_SCAN )); then
+    SCANNER=${PRIVACY_SWEEP_SCANNER:-private/privacy-scan.sh}
+    if [[ -x $SCANNER && $MODE == files ]]; then
+        abs=()                                   # regular files only: --all also lists submodules
+        for f in "${FILES[@]}"; do [[ $f == /* ]] || f=$ROOT/$f; [[ -f $f ]] && abs+=("$f"); done
+        (( ${#abs[@]} == 0 )) || "$SCANNER" "${abs[@]}" || N=$((N + 1))
+    elif [[ -x $SCANNER ]]; then
+        echo "note: --scan reads whole files: use it with --files or --all"
     else
-        echo "note: no $KB/$SCAN here, so the local-model scan was skipped"
+        echo "note: no executable $SCANNER, so the extra scan was skipped"
     fi
 fi
 

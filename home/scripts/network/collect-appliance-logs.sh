@@ -26,7 +26,7 @@
 # then prints a short review: failed units, health-check ⚠/✗, under-voltage, SSH password
 # logins, the last health verdict, the last power "trend" and net "snapshot" records, the
 # RX dropped rate against its LAN baseline (~1.0/s of non-IP frames the stack has no
-# handler for; missed or errors > 0 would be real loss), and —
+# handler for; missed or errors > 0 would be real loss), the RA watch counts (if on), and —
 # when the journal has them — unbound's hourly statistics and DNSSEC validation failures
 # (ke-observability.conf switches both on: statistics-interval 3600, val-log-level 2).
 # Absent lines produce no output, so the review stays short.
@@ -375,10 +375,31 @@ if [[ -f "$LOGS/power-report.log" ]]; then
     grep '^trend ' "$LOGS/power-report.log" | awk '{for(i=2;i<=NF;i++){split($i,kv,"="); if(kv[1]=="est_w") e+=kv[2]; if(kv[1]=="soc_c") t+=kv[2]; if(kv[1]=="fan_state"){fs++; if(kv[2]+0>0) fon++}}; n++} END{if(n) { printf "          %d runs: mean est-input %.3f W (%.2f kWh/yr), mean SoC %.1f C", n, e/n, e/n*8.76, t/n; if(fs) printf ", fan on %d/%d", fon, fs; printf "\n"}}'
 fi
 if [[ -f "$LOGS/net-snapshot.log" ]]; then
-    first=$(grep '^snapshot ' "$LOGS/net-snapshot.log" | head -1 || true); last=$(grep '^snapshot ' "$LOGS/net-snapshot.log" | tail -1 || true)
+    # The appliance rotates net-snapshot.log by size, so the hours before a rotation are only
+    # in net-snapshot.log.1 (packaged too): read both, oldest first. "since:" is the first
+    # record of this collection's window, at or after the --since-last time; without that
+    # time, the earliest record collected. No record in the window yet: no "since:" line.
+    snaps=$(cat "$LOGS/net-snapshot.log.1" "$LOGS/net-snapshot.log" 2>/dev/null | grep '^snapshot ' || true)
+    last=$(tail -n 1 <<<"$snaps")
+    win=${SINCE:-}; win=${win/ /T}     # "2026-12-18 21:09:38" -> the records' ts= form
+    first=$(awk -v s="ts=$win" '$2 >= s { print; exit }' <<<"$snaps")
+    [[ -n "$first" ]] || first=$last
     if [[ -n "$last" ]]; then
         echo "  net:    $last"
         [[ "$first" != "$last" ]] && echo "   since: $first"
+        # RA watch (images built with NET_RA_WATCH=y): the highest counts in this collection's
+        # records. A device offering an IPv6 default route or DNS server is worth a look.
+        ra=$(awk -v s="ts=$win" '$2 >= s { for (i = 3; i <= NF; i++) { split($i, kv, "=")
+                 if (kv[1] !~ /^ra_(src|def|dns)$/) continue
+                 if (kv[2] == "na") { na = 1; continue }
+                 seen = 1; if (kv[2] + 0 > m[kv[1]]) m[kv[1]] = kv[2] + 0 } }
+             END { if (seen) printf "%d %d %d", m["ra_src"], m["ra_def"], m["ra_dns"]; else if (na) printf "na" }' <<<"$snaps")
+        if [[ "$ra" == na ]]; then
+            echo "  ra:     the RA watch is on but could not listen in any record (na): see logs/net-snapshot.log"
+        elif [[ -n "$ra" ]]; then
+            read -r ra_src ra_def ra_dns <<<"$ra"
+            echo "  ra:     IPv6 routers heard: at most $ra_src; offering a default route: $ra_def; announcing a DNS server: $ra_dns$( ((ra_def + ra_dns)) && echo '  <== see the "ra sender" lines in logs/net-snapshot.log')"
+        fi
     else
         echo "  net:    no snapshot records yet (appliance predates --journal-summary)"
     fi

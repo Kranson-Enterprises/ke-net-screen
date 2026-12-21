@@ -6,7 +6,7 @@
 #   sudo cp home/scripts/maintenance/ke-maintenance.sh /usr/local/bin/ && sudo chmod 0755 /usr/local/bin/ke-maintenance.sh
 #   sudo cp etc/systemd/system/ke-maintenance.{service,timer} /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ke-maintenance.timer
-#   sudo ke-maintenance.sh --no-scrub   # quick functional pass without the ~1 h read
+#   sudo ke-maintenance.sh --no-scrub   # quick functional pass without the card read
 [Unit]
 Description=Monthly appliance maintenance (read scrub, db checks, journal verify, config backup)
 
